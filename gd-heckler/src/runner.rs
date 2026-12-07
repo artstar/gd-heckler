@@ -1,6 +1,7 @@
 use std::time::{Duration, Instant};
 
-use godot::classes::{Node, Os, SceneTree};
+use godot::classes::performance::Monitor;
+use godot::classes::{Node, Os, Performance, SceneTree};
 use godot::obj::{Gd, NewAlloc, Singleton};
 
 use crate::config::RunnerConfig;
@@ -135,6 +136,12 @@ async fn execute_single_test(
     config: &RunnerConfig,
 ) -> TestResult {
     let start = Instant::now();
+    let check_orphans = config.check_orphans && !test.allow_orphans;
+    let orphans_before = if check_orphans {
+        orphan_node_count()
+    } else {
+        0
+    };
 
     let mut sandbox = Node::new_alloc();
     sandbox.set_name(&format!("HecklerSandbox_{}", sanitize_node_name(test.name)));
@@ -148,10 +155,13 @@ async fn execute_single_test(
         None => Ok(None),
     };
 
+    let mut teardown_ctx: Option<TestContext> = None;
+
     let outcome = match scene_root_result {
         Err(reason) => TestOutcome::Failed(reason),
         Ok(scene_root) => {
             let ctx = TestContext::new(sandbox.clone(), scene_root);
+            teardown_ctx = Some(ctx.clone());
             match test.func {
                 TestFn::Sync(func) => {
                     let raw = catch_sync(|| func(ctx));
@@ -181,6 +191,11 @@ async fn execute_single_test(
         }
     };
 
+    // Always release tracked input actions before tearing down the sandbox.
+    if let Some(ctx) = teardown_ctx {
+        ctx.teardown();
+    }
+
     // Always tear down the sandbox node and let Godot process queue_free before the next test.
     if sandbox.is_instance_valid() {
         if let Some(mut parent) = sandbox.get_parent() {
@@ -190,11 +205,33 @@ async fn execute_single_test(
     }
     tree.signals().process_frame().to_future().await;
 
+    let outcome = if matches!(outcome, TestOutcome::Passed) && check_orphans {
+        let mut orphans_after = orphan_node_count();
+        if orphans_after > orphans_before {
+            // Allow one extra idle frame in case a queued child needed another flush pass.
+            tree.signals().process_frame().to_future().await;
+            orphans_after = orphan_node_count();
+        }
+        if orphans_after > orphans_before {
+            TestOutcome::Failed(FailureReason::OrphanNodes {
+                count: orphans_after - orphans_before,
+            })
+        } else {
+            outcome
+        }
+    } else {
+        outcome
+    };
+
     TestResult {
         test,
         outcome,
         duration: start.elapsed(),
     }
+}
+
+fn orphan_node_count() -> i64 {
+    Performance::singleton().get_monitor(Monitor::OBJECT_ORPHAN_NODE_COUNT) as i64
 }
 
 fn sanitize_node_name(name: &str) -> String {
@@ -321,6 +358,7 @@ mod tests {
         scene: None,
         tags: &["physics"],
         timeout_secs: None,
+        allow_orphans: false,
         func: TestFn::Sync(dummy),
     };
 
@@ -335,6 +373,7 @@ mod tests {
         scene: None,
         tags: &["ai", "slow"],
         timeout_secs: None,
+        allow_orphans: false,
         func: TestFn::Sync(dummy),
     };
 
@@ -349,6 +388,7 @@ mod tests {
         scene: None,
         tags: &["network"],
         timeout_secs: None,
+        allow_orphans: false,
         func: TestFn::Sync(dummy),
     };
 

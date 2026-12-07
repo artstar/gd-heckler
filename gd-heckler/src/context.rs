@@ -1,17 +1,50 @@
-use godot::classes::{Node, PackedScene, ResourceLoader, SceneTree};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use godot::classes::performance::Monitor;
+use godot::classes::{Node, Object, PackedScene, Performance, ResourceLoader, SceneTree};
 use godot::obj::{Gd, Inherits, Singleton};
 
+use crate::input::{self, ActionGuard, InputTracker};
+use crate::signal::SignalSpy;
+
+/// RAII guard that frees an instantiated orphan node if a pre-`_ready()` configurator
+/// closure panics before the node is added to the scene tree.
+struct FreeOnDrop<T: Inherits<Node>> {
+    node: Option<Gd<T>>,
+}
+
+impl<T: Inherits<Node>> Drop for FreeOnDrop<T> {
+    fn drop(&mut self) {
+        if let Some(node) = self.node.take()
+            && node.is_instance_valid()
+        {
+            node.upcast::<Node>().free();
+        }
+    }
+}
+
 /// Per-test execution context providing an isolated sandbox [`Node`], scene helpers,
-/// and async frame/timer utilities.
+/// input simulation, signal spying, and async frame/timer utilities.
 #[derive(Clone)]
 pub struct TestContext {
     root: Gd<Node>,
     scene_root: Option<Gd<Node>>,
+    input: Rc<RefCell<InputTracker>>,
 }
 
 impl TestContext {
     pub(crate) fn new(root: Gd<Node>, scene_root: Option<Gd<Node>>) -> Self {
-        Self { root, scene_root }
+        Self {
+            root,
+            scene_root,
+            input: Rc::new(RefCell::new(InputTracker::new())),
+        }
+    }
+
+    /// Releases any tracked resources (such as pressed input actions) at test teardown.
+    pub(crate) fn teardown(&self) {
+        self.release_all_actions();
     }
 
     /// Returns the isolated per-test sandbox [`Node`].
@@ -26,10 +59,79 @@ impl TestContext {
         self.root.get_tree()
     }
 
+    /// Returns the current Godot `OBJECT_ORPHAN_NODE_COUNT` performance monitor value.
+    pub fn orphan_node_count(&self) -> i64 {
+        Performance::singleton().get_monitor(Monitor::OBJECT_ORPHAN_NODE_COUNT) as i64
+    }
+
     /// Adds `node` as a child of the per-test sandbox [`root`](Self::root).
     pub fn add_child<T: Inherits<Node>>(&self, node: &Gd<T>) {
         let mut root = self.root.clone();
         root.add_child(&node.clone().upcast::<Node>());
+    }
+
+    /// Loads the [`PackedScene`] at `path`, instantiates it, and casts it to `T`
+    /// **without** adding it to the scene tree.
+    ///
+    /// Useful when `#[export]` or `OnEditor` fields must be configured before `_ready()` runs;
+    /// remember to attach the returned node via [`add_child`](Self::add_child) (or use
+    /// [`instantiate_scene_with`](Self::instantiate_scene_with)) so it is freed on teardown.
+    ///
+    /// # Panics
+    /// Panics with a descriptive message if the resource cannot be loaded, is not a
+    /// [`PackedScene`], fails to instantiate, or cannot be cast to `T`.
+    pub fn load_scene<T: Inherits<Node>>(&self, path: &str) -> Gd<T> {
+        self.try_load_scene(path)
+            .unwrap_or_else(|err| panic!("{err}"))
+    }
+
+    /// Fallible version of [`load_scene`](Self::load_scene).
+    pub fn try_load_scene<T: Inherits<Node>>(&self, path: &str) -> Result<Gd<T>, String> {
+        Self::try_load_scene_internal(path)
+    }
+
+    /// Loads the [`PackedScene`] at `path`, instantiates it as `T`, invokes `configure`
+    /// **before** adding it to [`root`](Self::root) (i.e. before `_ready()`), then adds it
+    /// to the tree and returns it.
+    ///
+    /// If `configure` panics before the node is added to the tree, the instantiated node is
+    /// automatically freed so it does not leak as an orphan.
+    ///
+    /// # Panics
+    /// Panics if loading, instantiation, or casting fails, or if `configure` panics.
+    pub fn instantiate_scene_with<T: Inherits<Node>>(
+        &self,
+        path: &str,
+        configure: impl FnOnce(&mut Gd<T>),
+    ) -> Gd<T> {
+        self.try_instantiate_scene_with(path, configure)
+            .unwrap_or_else(|err| panic!("{err}"))
+    }
+
+    /// Fallible version of [`instantiate_scene_with`](Self::instantiate_scene_with).
+    ///
+    /// If `configure` panics before the node is added to the tree, the instantiated node is
+    /// automatically freed so it does not leak as an orphan.
+    pub fn try_instantiate_scene_with<T: Inherits<Node>>(
+        &self,
+        path: &str,
+        configure: impl FnOnce(&mut Gd<T>),
+    ) -> Result<Gd<T>, String> {
+        let mut guard = FreeOnDrop {
+            node: Some(self.try_load_scene::<T>(path)?),
+        };
+        configure(
+            guard
+                .node
+                .as_mut()
+                .expect("instantiated node must be present before disarm"),
+        );
+        let node = guard
+            .node
+            .take()
+            .expect("instantiated node must be present before disarm");
+        self.add_child(&node);
+        Ok(node)
     }
 
     /// Loads the [`PackedScene`] at `path`, instantiates it as `T`, adds it to
@@ -45,13 +147,22 @@ impl TestContext {
 
     /// Fallible version of [`instantiate_scene`](Self::instantiate_scene).
     pub fn try_instantiate_scene<T: Inherits<Node>>(&self, path: &str) -> Result<Gd<T>, String> {
-        Self::try_instantiate_scene_into(&self.root, path)
+        let node = self.try_load_scene::<T>(path)?;
+        self.add_child(&node);
+        Ok(node)
     }
 
     pub(crate) fn try_instantiate_scene_into<T: Inherits<Node>>(
         parent: &Gd<Node>,
         path: &str,
     ) -> Result<Gd<T>, String> {
+        let typed = Self::try_load_scene_internal::<T>(path)?;
+        let mut parent = parent.clone();
+        parent.add_child(&typed.clone().upcast::<Node>());
+        Ok(typed)
+    }
+
+    fn try_load_scene_internal<T: Inherits<Node>>(path: &str) -> Result<Gd<T>, String> {
         let mut loader = ResourceLoader::singleton();
         let resource = loader
             .load(path)
@@ -69,16 +180,13 @@ impl TestContext {
             .ok_or_else(|| format!("PackedScene::instantiate() returned None for '{path}'"))?;
 
         let actual_class = instance.get_class();
-        let typed = instance.try_cast::<T>().map_err(|_| {
+        instance.try_cast::<T>().map_err(|orig| {
+            orig.free();
             format!(
                 "scene '{path}' root has class '{actual_class}', expected '{}'",
                 std::any::type_name::<T>()
             )
-        })?;
-
-        let mut parent = parent.clone();
-        parent.add_child(&typed.clone().upcast::<Node>());
-        Ok(typed)
+        })
     }
 
     /// Returns the scene root instantiated from `#[gdtest(scene = "...")]`, cast to `T`.
@@ -132,6 +240,66 @@ impl TestContext {
             return Some(found);
         }
         self.root.try_get_node_as::<T>(path)
+    }
+
+    /// Connects a [`SignalSpy`] to `signal` on `object` and records all emissions.
+    ///
+    /// The spy automatically disconnects when dropped.
+    ///
+    /// # Panics
+    /// Panics if `object` is invalid, does not define `signal`, or fails to connect.
+    pub fn watch_signal<T: Inherits<Object>>(&self, object: &Gd<T>, signal: &str) -> SignalSpy {
+        SignalSpy::new(object, signal, self.tree())
+    }
+
+    /// Simulates pressing `action` via `Input::action_press` and tracks it for automatic
+    /// release during test teardown.
+    pub fn press_action(&self, action: &str) {
+        input::press_action(&self.input, action);
+    }
+
+    /// Simulates pressing `action` with the given analog `strength` (`0.0..=1.0`) via
+    /// `Input::action_press_ex` and tracks it for automatic release during test teardown.
+    pub fn press_action_strength(&self, action: &str, strength: f32) {
+        input::press_action_strength(&self.input, action, strength);
+    }
+
+    /// Simulates releasing `action` via `Input::action_release` and removes it from the
+    /// tracked action set.
+    pub fn release_action(&self, action: &str) {
+        input::release_action(&self.input, action);
+    }
+
+    /// Releases all input actions currently tracked as pressed by this test context.
+    pub fn release_all_actions(&self) {
+        input::release_all(&self.input);
+    }
+
+    /// Presses `action`, awaits one physics frame, and releases `action`.
+    ///
+    /// Guaranteed to release `action` even if the future is dropped/cancelled mid-await.
+    pub async fn tap_action(&self, action: &str) {
+        let guard = ActionGuard::press(Rc::clone(&self.input), action);
+        self.next_physics_frame().await;
+        guard.release();
+    }
+
+    /// Presses `action`, awaits `frames` physics frames, and releases `action`.
+    ///
+    /// Guaranteed to release `action` even if the future is dropped/cancelled mid-await.
+    pub async fn hold_action_physics(&self, action: &str, frames: usize) {
+        let guard = ActionGuard::press(Rc::clone(&self.input), action);
+        self.physics_frames(frames).await;
+        guard.release();
+    }
+
+    /// Presses `action`, awaits `frames` process frames, and releases `action`.
+    ///
+    /// Guaranteed to release `action` even if the future is dropped/cancelled mid-await.
+    pub async fn hold_action_process(&self, action: &str, frames: usize) {
+        let guard = ActionGuard::press(Rc::clone(&self.input), action);
+        self.process_frames(frames).await;
+        guard.release();
     }
 
     /// Awaits the next `SceneTree::physics_frame` signal.

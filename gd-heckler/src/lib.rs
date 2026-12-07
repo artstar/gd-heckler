@@ -4,15 +4,18 @@
 pub mod config;
 pub mod context;
 pub mod future;
+pub mod input;
 pub mod panic;
 pub mod prelude;
 pub mod registry;
 pub mod report;
 pub mod runner;
+pub mod signal;
 
 pub use config::RunnerConfig;
 pub use context::TestContext;
 pub use gd_heckler_macros::gdtest;
+pub use signal::SignalSpy;
 
 #[doc(hidden)]
 pub mod __private {
@@ -75,6 +78,11 @@ macro_rules! declare_test_runner {
             #[export]
             #[init(val = 10.0)]
             default_timeout_secs: f64,
+
+            /// Fail tests that leak orphan nodes outside the per-test sandbox.
+            #[export]
+            #[init(val = true)]
+            check_orphans: bool,
         }
 
         #[::godot::prelude::godot_api]
@@ -111,6 +119,7 @@ macro_rules! declare_test_runner {
                     quiet: self.quiet,
                     no_quit: self.no_quit,
                     default_timeout_secs: timeout,
+                    check_orphans: self.check_orphans,
                 };
 
                 let runner_node = self.to_gd().upcast::<::godot::classes::Node>();

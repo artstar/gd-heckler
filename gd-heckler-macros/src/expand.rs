@@ -94,6 +94,7 @@ pub fn expand_gdtest(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
     };
 
     let focused = args.focused;
+    let allow_orphans = args.allow_orphans;
     let tags = &args.tags;
     let line_expr = quote_spanned! { fn_ident.span() => ::std::line!() };
 
@@ -116,6 +117,7 @@ pub fn expand_gdtest(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
                     scene: #scene_expr,
                     tags: &[#(#tags),*],
                     timeout_secs: #timeout_expr,
+                    allow_orphans: #allow_orphans,
                     func: ::gd_heckler::__private::TestFn::#variant(__gd_heckler_wrapper),
                 }
             }
@@ -234,6 +236,7 @@ mod tests {
         assert!(out.contains("scene : :: std :: option :: Option :: None"));
         assert!(out.contains("tags : & []"));
         assert!(out.contains("timeout_secs : :: std :: option :: Option :: None"));
+        assert!(out.contains("allow_orphans : false"));
     }
 
     #[test]
@@ -286,6 +289,7 @@ mod tests {
                 tags = ["integration", "slow",],
                 tag = "extra",
                 timeout = 5.5,
+                allow_orphans,
             },
             quote! { fn full_test() {} },
         );
@@ -298,6 +302,7 @@ mod tests {
         );
         assert!(out.contains("tags : & [\"physics\" , \"integration\" , \"slow\" , \"extra\"]"));
         assert!(out.contains("timeout_secs : :: std :: option :: Option :: Some (5.5f64)"));
+        assert!(out.contains("allow_orphans : true"));
     }
 
     #[test]
@@ -480,6 +485,16 @@ mod tests {
         );
         assert_err_contains(
             quote! { focus = true },
+            quote! { fn f() {} },
+            "does not take a value",
+        );
+        assert_err_contains(
+            quote! { allow_orphans, allow_orphans },
+            quote! { fn f() {} },
+            "duplicate `allow_orphans`",
+        );
+        assert_err_contains(
+            quote! { allow_orphans = true },
             quote! { fn f() {} },
             "does not take a value",
         );

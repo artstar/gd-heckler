@@ -1,4 +1,6 @@
 use gd_heckler::prelude::*;
+use godot::classes::Node;
+use godot::obj::NewAlloc;
 
 #[gdtest(tag = "expected_fail")]
 #[ignore = "expected failure test"]
@@ -37,4 +39,16 @@ fn expected_should_panic_did_not_panic() {
 #[should_panic(expected = "right")]
 fn expected_should_panic_wrong_message() {
     panic!("wrong");
+}
+
+#[gdtest(tag = "expected_fail")]
+#[ignore = "expected failure test"]
+fn leaks_an_orphan_node() {
+    let _leaked = Node::new_alloc();
+}
+
+#[gdtest(allow_orphans, tag = "orphan_opt_out")]
+#[ignore = "orphan opt-out test"]
+fn leaks_orphan_allowed() {
+    let _leaked = Node::new_alloc();
 }

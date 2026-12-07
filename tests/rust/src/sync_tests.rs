@@ -89,3 +89,31 @@ fn godot_node_creation_and_child_lookup(ctx: &TestContext) {
     assert_eq!(found.get_name().to_string(), "TestChild");
     assert!(found.is_inside_tree());
 }
+
+#[gdtest]
+fn orphan_node_count_tracks_alloc_and_free(ctx: &TestContext) {
+    let base = ctx.orphan_node_count();
+
+    let orphan = Node::new_alloc();
+    assert_eq!(
+        ctx.orphan_node_count(),
+        base + 1,
+        "allocating a detached Node should increment orphan_node_count"
+    );
+
+    ctx.add_child(&orphan);
+    assert_eq!(
+        ctx.orphan_node_count(),
+        base,
+        "attaching the Node to the sandbox should return orphan_node_count to baseline"
+    );
+
+    let temp = Node::new_alloc();
+    assert_eq!(ctx.orphan_node_count(), base + 1);
+    temp.free();
+    assert_eq!(
+        ctx.orphan_node_count(),
+        base,
+        "freeing the detached Node should return orphan_node_count to baseline"
+    );
+}

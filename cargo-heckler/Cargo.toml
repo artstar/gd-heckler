@@ -1,0 +1,19 @@
+[package]
+name = "cargo-heckler"
+description = "CLI launcher for running gd-heckler integration tests inside Godot"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../README.md"
+keywords = ["godot", "gdext", "testing", "cargo", "cli"]
+categories = ["development-tools::testing", "command-line-utilities", "game-development"]
+
+[[bin]]
+name = "cargo-heckler"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"

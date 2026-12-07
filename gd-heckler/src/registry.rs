@@ -57,6 +57,7 @@ pub struct TestCase {
     pub scene: Option<&'static str>,
     pub tags: &'static [&'static str],
     pub timeout_secs: Option<f64>,
+    pub allow_orphans: bool,
     pub func: TestFn,
 }
 
@@ -133,6 +134,7 @@ mod tests {
             scene: None,
             tags: &[],
             timeout_secs: None,
+            allow_orphans: false,
             func: TestFn::Sync(dummy_sync),
         };
         assert_eq!(with_mod.full_name(), "my_crate::physics::my_test");
@@ -167,6 +169,7 @@ mod tests {
             scene: None,
             tags: &[],
             timeout_secs: None,
+            allow_orphans: false,
             func: TestFn::Sync(dummy_sync),
         };
         let b = TestCase {

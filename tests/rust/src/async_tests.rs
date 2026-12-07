@@ -13,13 +13,13 @@ pub struct MoverNode {
     #[init(val = 5.0)]
     step_x: f32,
     #[init(val = 0)]
-    emit_ping_at_tick: u32,
+    pub(crate) emit_ping_at_tick: u32,
 }
 
 #[godot_api]
 impl MoverNode {
     #[signal]
-    fn pinged(value: i64);
+    pub fn pinged(value: i64);
 }
 
 #[godot_api]

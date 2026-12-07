@@ -20,6 +20,8 @@ pub struct RunnerConfig {
     pub no_quit: bool,
     /// Default per-test timeout in seconds for async tests (`--timeout <secs>`).
     pub default_timeout_secs: f64,
+    /// Fail tests that leak orphan nodes outside the per-test sandbox (`--no-orphan-check` disables).
+    pub check_orphans: bool,
 }
 
 impl Default for RunnerConfig {
@@ -34,6 +36,7 @@ impl Default for RunnerConfig {
             quiet: false,
             no_quit: false,
             default_timeout_secs: 10.0,
+            check_orphans: true,
         }
     }
 }
@@ -51,6 +54,7 @@ impl RunnerConfig {
     /// - `--fail-fast`
     /// - `--quiet` / `-q`
     /// - `--no-quit`
+    /// - `--no-orphan-check`
     /// - `--timeout <secs>` / `--timeout=<secs>`
     pub fn parse_args(&mut self, args: &[String]) -> Result<(), String> {
         let mut cli_filters: Vec<String> = Vec::new();
@@ -113,6 +117,9 @@ impl RunnerConfig {
                 i += 1;
             } else if arg == "--no-quit" {
                 self.no_quit = true;
+                i += 1;
+            } else if arg == "--no-orphan-check" {
+                self.check_orphans = false;
                 i += 1;
             } else if arg.starts_with('-') {
                 return Err(format!("unknown option: {arg}"));
@@ -188,6 +195,7 @@ mod tests {
         assert!(!cfg.quiet);
         assert!(!cfg.no_quit);
         assert_eq!(cfg.default_timeout_secs, 10.0);
+        assert!(cfg.check_orphans);
     }
 
     #[test]
@@ -207,6 +215,7 @@ mod tests {
             "--fail-fast",
             "-q",
             "--no-quit",
+            "--no-orphan-check",
             "--timeout",
             "25.5",
         ]);
@@ -219,6 +228,7 @@ mod tests {
         assert!(cfg.fail_fast);
         assert!(cfg.quiet);
         assert!(cfg.no_quit);
+        assert!(!cfg.check_orphans);
         assert_eq!(cfg.default_timeout_secs, 25.5);
     }
 

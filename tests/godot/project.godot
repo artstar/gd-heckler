@@ -8,6 +8,17 @@ config/name="gd-heckler-tests"
 run/main_scene="res://runner.tscn"
 config/features=PackedStringArray("4.6", "GL Compatibility")
 
+[input]
+
+test_jump={
+"deadzone": 0.2,
+"events": []
+}
+test_right={
+"deadzone": 0.2,
+"events": []
+}
+
 [rendering]
 
 renderer/rendering_method="gl_compatibility"

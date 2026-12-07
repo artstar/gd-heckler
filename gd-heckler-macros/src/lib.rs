@@ -19,6 +19,7 @@ use proc_macro::TokenStream;
 /// - `scene = "res://..."` or `scene = "uid://..."`
 /// - `tag = "..."` (repeatable) and/or `tags = ["...", "..."]`
 /// - `timeout = 5.0` or `timeout = 5` (positive number of seconds)
+/// - `allow_orphans` (opt out of orphan node leak detection for this test)
 ///
 /// Standard Rust test attributes (`#[ignore]`, `#[ignore = "reason"]`, `#[should_panic]`,
 /// `#[should_panic(expected = "msg")]`) placed below `#[gdtest]` are also recognized and stripped.

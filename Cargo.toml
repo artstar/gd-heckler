@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "gd-heckler",
     "gd-heckler-macros",
+    "cargo-heckler",
     "tests/rust",
 ]
 
@@ -16,7 +17,7 @@ keywords = ["godot", "gdext", "testing", "gamedev", "integration-test"]
 categories = ["development-tools::testing", "game-development"]
 
 [workspace.dependencies]
-godot = "0.5.5"
+godot = "0.5"
 inventory = "0.3"
 proc-macro2 = "1"
 quote = "1"

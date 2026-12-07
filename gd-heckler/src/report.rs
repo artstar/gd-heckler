@@ -24,6 +24,9 @@ pub enum FailureReason {
         path: &'static str,
         error: String,
     },
+    OrphanNodes {
+        count: i64,
+    },
 }
 
 impl fmt::Display for FailureReason {
@@ -40,6 +43,10 @@ impl fmt::Display for FailureReason {
             Self::SceneLoadFailed { path, error } => {
                 write!(f, "failed to load #[gdtest(scene = \"{path}\")]: {error}")
             }
+            Self::OrphanNodes { count } => write!(
+                f,
+                "leaked {count} orphan node(s) (use #[gdtest(allow_orphans)] or --no-orphan-check to opt out)"
+            ),
         }
     }
 }
@@ -255,6 +262,7 @@ mod tests {
         scene: None,
         tags: &[],
         timeout_secs: None,
+        allow_orphans: false,
         func: TestFn::Sync(dummy),
     };
 
@@ -304,6 +312,15 @@ mod tests {
         assert_eq!(
             format_summary_line(&summary),
             "test result: FAILED. 5 passed; 1 failed; 2 ignored; 3 filtered out; finished in 1.25s"
+        );
+    }
+
+    #[test]
+    fn formats_orphan_nodes_failure_reason() {
+        let reason = FailureReason::OrphanNodes { count: 3 };
+        assert_eq!(
+            reason.to_string(),
+            "leaked 3 orphan node(s) (use #[gdtest(allow_orphans)] or --no-orphan-check to opt out)"
         );
     }
 }

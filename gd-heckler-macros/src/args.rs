@@ -29,6 +29,7 @@ pub struct GdTestArgs {
     pub scene: Option<String>,
     pub tags: Vec<String>,
     pub timeout_secs: Option<f64>,
+    pub allow_orphans: bool,
 }
 
 /// Intermediate representation that keeps spans for accurate diagnostics while merging
@@ -41,6 +42,7 @@ pub struct RawGdTestArgs {
     scene: Option<(String, Span)>,
     tags: Vec<String>,
     timeout_secs: Option<(f64, Span)>,
+    allow_orphans_span: Option<Span>,
 }
 
 impl Parse for RawGdTestArgs {
@@ -143,12 +145,28 @@ impl Parse for RawGdTestArgs {
                     let secs = parse_positive_timeout(&expr)?;
                     args.timeout_secs = Some((secs, key.span()));
                 }
+                "allow_orphans" => {
+                    if input.peek(Token![=]) || input.peek(syn::token::Paren) {
+                        return Err(syn::Error::new(
+                            key.span(),
+                            "`allow_orphans` is a flag and does not take a value",
+                        ));
+                    }
+                    if args.allow_orphans_span.is_some() {
+                        return Err(syn::Error::new(
+                            key.span(),
+                            "duplicate `allow_orphans` argument",
+                        ));
+                    }
+                    args.allow_orphans_span = Some(key.span());
+                }
                 _ => {
                     return Err(syn::Error::new(
                         key.span(),
                         format!(
                             "unknown `#[gdtest]` argument `{key_str}`; expected one of: \
-                             `focus`, `skip`, `ignore`, `should_panic`, `scene`, `tag`, `tags`, `timeout`"
+                             `focus`, `skip`, `ignore`, `should_panic`, `scene`, `tag`, `tags`, \
+                             `timeout`, `allow_orphans`"
                         ),
                     ));
                 }
@@ -266,6 +284,7 @@ impl RawGdTestArgs {
                 scene: self.scene.map(|(s, _)| s),
                 tags: self.tags,
                 timeout_secs: self.timeout_secs.map(|(t, _)| t),
+                allow_orphans: self.allow_orphans_span.is_some(),
             },
             kept_attrs,
             cfg_attrs,
@@ -357,8 +376,15 @@ mod tests {
                 scene: None,
                 tags: Vec::new(),
                 timeout_secs: None,
+                allow_orphans: false,
             }
         );
+    }
+
+    #[test]
+    fn parses_allow_orphans_flag() {
+        let args = parse_only(quote! { allow_orphans }).unwrap();
+        assert!(args.allow_orphans);
     }
 
     #[test]
@@ -403,6 +429,9 @@ mod tests {
         assert!(parse_only(quote! { tags = [123] }).is_err());
         assert!(parse_only(quote! { timeout = 1e999 }).is_err());
         assert!(parse_only(quote! { timeout = foo }).is_err());
+        assert!(parse_only(quote! { allow_orphans = true }).is_err());
+        assert!(parse_only(quote! { allow_orphans(1) }).is_err());
+        assert!(parse_only(quote! { allow_orphans, allow_orphans }).is_err());
     }
 
     #[test]

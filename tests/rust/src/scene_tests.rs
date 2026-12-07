@@ -1,7 +1,24 @@
 use gd_heckler::prelude::*;
-use godot::builtin::Vector2;
-use godot::classes::{Marker2D, Node, Node2D};
-use godot::obj::NewAlloc;
+use godot::classes::{INode2D, Marker2D, Node, Node2D};
+use godot::prelude::*;
+
+#[derive(GodotClass)]
+#[class(base = Node2D, init)]
+pub struct ConfigurableNode {
+    base: Base<Node2D>,
+    #[export]
+    #[init(val = 10)]
+    pub initial_value: i32,
+    #[init(val = 0)]
+    pub observed_in_ready: i32,
+}
+
+#[godot_api]
+impl INode2D for ConfigurableNode {
+    fn ready(&mut self) {
+        self.observed_in_ready = self.initial_value;
+    }
+}
 
 #[gdtest(scene = "res://scenes/sample.tscn")]
 fn scene_attribute_loads_sample(ctx: &TestContext) {
@@ -49,4 +66,48 @@ fn isolation_step_2_verifies_clean_sandbox(ctx: &TestContext) {
         ctx.try_get_node::<Node>("LeakedChild").is_none(),
         "LeakedChild from previous test must not be present"
     );
+}
+
+#[gdtest]
+fn instantiate_scene_with_configures_before_ready(ctx: &TestContext) {
+    let node =
+        ctx.instantiate_scene_with::<ConfigurableNode>("res://scenes/configurable.tscn", |n| {
+            n.bind_mut().initial_value = 99;
+        });
+
+    assert!(node.is_inside_tree());
+    assert_eq!(node.bind().initial_value, 99);
+    assert_eq!(
+        node.bind().observed_in_ready,
+        99,
+        "ConfigurableNode::_ready() must observe pre-configured initial_value"
+    );
+}
+
+#[gdtest]
+fn load_scene_configures_before_add_child(ctx: &TestContext) {
+    let mut node = ctx.load_scene::<ConfigurableNode>("res://scenes/configurable.tscn");
+    assert!(!node.is_inside_tree());
+    assert_eq!(node.bind().initial_value, 10);
+    assert_eq!(node.bind().observed_in_ready, 0);
+
+    node.bind_mut().initial_value = 77;
+    ctx.add_child(&node);
+
+    assert!(node.is_inside_tree());
+    assert_eq!(
+        node.bind().observed_in_ready,
+        77,
+        "ConfigurableNode::_ready() must observe initial_value mutated before add_child"
+    );
+}
+
+#[gdtest]
+#[should_panic(expected = "abort configure")]
+fn instantiate_scene_with_panic_frees_orphan_node(ctx: &TestContext) {
+    let _node =
+        ctx.instantiate_scene_with::<ConfigurableNode>("res://scenes/configurable.tscn", |n| {
+            n.bind_mut().initial_value = 123;
+            panic!("abort configure");
+        });
 }
