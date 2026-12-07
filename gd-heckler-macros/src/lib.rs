@@ -1,3 +1,13 @@
+//! Procedural macros for [`gd-heckler`](https://docs.rs/gd-heckler), an integration test
+//! framework for `godot-rust` (`gdext`).
+//!
+//! You normally do not need to depend on this crate directly — add `gd-heckler` to your
+//! `Cargo.toml` and import [`#[gdtest]`](macro@gdtest) via `gd_heckler::prelude::*` or
+//! `gd_heckler::gdtest`.
+//!
+//! See the [`gd-heckler` documentation](https://docs.rs/gd-heckler) for full setup instructions,
+//! examples, and CLI usage.
+
 mod args;
 mod expand;
 

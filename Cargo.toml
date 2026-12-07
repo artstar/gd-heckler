@@ -12,7 +12,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.94"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/ArtStar/gd-heckler"
+repository = "https://github.com/artstar/gd-heckler"
 keywords = ["godot", "gdext", "testing", "gamedev", "integration-test"]
 categories = ["development-tools::testing", "game-development"]
 
@@ -21,6 +21,6 @@ godot = "0.5"
 inventory = "0.3"
 proc-macro2 = "1"
 quote = "1"
-syn = { version = "2", features = ["full"] }
+syn = { version = "3", features = ["full"] }
 gd-heckler = { version = "0.1.0", path = "gd-heckler" }
 gd-heckler-macros = { version = "0.1.0", path = "gd-heckler-macros" }
