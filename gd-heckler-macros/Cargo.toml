@@ -1,0 +1,19 @@
+[package]
+name = "gd-heckler-macros"
+description = "Procedural macros for gd-heckler, an integration test framework for godot-rust"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+readme = "../README.md"
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2.workspace = true
+quote.workspace = true
+syn.workspace = true

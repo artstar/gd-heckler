@@ -1,0 +1,14 @@
+; Engine configuration file.
+
+config_version=5
+
+[application]
+
+config/name="gd-heckler-tests"
+run/main_scene="res://runner.tscn"
+config/features=PackedStringArray("4.6", "GL Compatibility")
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"

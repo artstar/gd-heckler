@@ -1,0 +1,16 @@
+[package]
+name = "gd-heckler"
+description = "Modern integration test framework for godot-rust (gdext) with async/await and scene isolation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+readme = "../README.md"
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+gd-heckler-macros.workspace = true
+godot.workspace = true
+inventory.workspace = true

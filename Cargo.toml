@@ -1,0 +1,25 @@
+[workspace]
+resolver = "3"
+members = [
+    "gd-heckler",
+    "gd-heckler-macros",
+    "tests/rust",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/ArtStar/gd-heckler"
+keywords = ["godot", "gdext", "testing", "gamedev", "integration-test"]
+categories = ["development-tools::testing", "game-development"]
+
+[workspace.dependencies]
+godot = "0.5.5"
+inventory = "0.3"
+proc-macro2 = "1"
+quote = "1"
+syn = { version = "2", features = ["full"] }
+gd-heckler = { version = "0.1.0", path = "gd-heckler" }
+gd-heckler-macros = { version = "0.1.0", path = "gd-heckler-macros" }

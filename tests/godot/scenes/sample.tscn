@@ -1,0 +1,8 @@
+[gd_scene format=3]
+
+[node name="SampleRoot" type="Node2D"]
+
+[node name="Child" type="Node" parent="."]
+
+[node name="Marker" type="Marker2D" parent="."]
+position = Vector2(42, 99)

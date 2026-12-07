@@ -1,0 +1,8 @@
+/target/
+**/target/
+Cargo.lock
+
+# Godot generated files (keep extension_list.cfg explicitly!)
+tests/godot/.godot/*
+!tests/godot/.godot/extension_list.cfg
+*.tmp
