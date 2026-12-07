@@ -286,13 +286,13 @@ COMMON RUNNER ARGS (forwarded transparently to gd-heckler):
     --filter <PATTERN>        Filter tests by substring (repeatable)
     --tag <TAG>               Run only tests carrying the given tag (repeatable/comma-separated)
     --fail-fast               Abort after the first failing test
-    --ignored                 Run only `#[itest(ignore)]` tests
+    --ignored                 Run only `#[ignore]` / `#[gdtest(ignore)]` tests
     --include-ignored         Run ignored tests in addition to normal tests
     --disallow-focus          Fail the run if any test is marked `focus`
     --timeout <SECS>          Default async test timeout in seconds
     -q, --quiet               Suppress per-test passing/ignored output
     --no-quit                 Keep Godot open after tests finish
-    --no-orphan-check         Disable orphan node checks (if supported by runner)
+    --no-orphan-check         Disable orphan node leak checks
 
 CONFIGURATION:
     Optional settings can be placed in `Cargo.toml` under `[package.metadata.heckler]`
