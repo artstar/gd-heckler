@@ -1,5 +1,6 @@
 # gd-heckler
 
+[![CI](https://github.com/artstar/gd-heckler/actions/workflows/ci.yml/badge.svg)](https://github.com/artstar/gd-heckler/actions/workflows/ci.yml)
 [![crates.io](https://img.shields.io/crates/v/gd-heckler.svg)](https://crates.io/crates/gd-heckler)
 [![docs.rs](https://img.shields.io/docsrs/gd-heckler)](https://docs.rs/gd-heckler)
 [![cargo-heckler](https://img.shields.io/crates/v/cargo-heckler.svg?label=cargo-heckler)](https://crates.io/crates/cargo-heckler)

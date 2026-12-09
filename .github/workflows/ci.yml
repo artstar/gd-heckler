@@ -1,0 +1,113 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_call:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  checks:
+    name: Format, Clippy, Unit Tests & Docs
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run unit & compile tests
+        run: cargo test --workspace
+
+      - name: Build docs (deny warnings)
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --workspace --no-deps
+
+  godot-tests:
+    name: Godot E2E (${{ matrix.godot_version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        godot_version:
+          - 4.6.3-stable
+          - 4.7.2-stable
+    env:
+      GODOT_ARCHIVE: Godot_v${{ matrix.godot_version }}_linux.x86_64.zip
+      GODOT_BINARY: Godot_v${{ matrix.godot_version }}_linux.x86_64
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Cache Godot binary
+        id: godot-cache
+        uses: actions/cache@v4
+        with:
+          path: .godot-bin-cache
+          key: godot-linux-x86_64-${{ matrix.godot_version }}
+
+      - name: Download Godot ${{ matrix.godot_version }}
+        if: steps.godot-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p .godot-bin-cache
+          curl -fSL -o .godot-bin-cache/godot.zip \
+            "https://github.com/godotengine/godot-builds/releases/download/${{ matrix.godot_version }}/${GODOT_ARCHIVE}"
+          unzip -o .godot-bin-cache/godot.zip -d .godot-bin-cache
+          rm -f .godot-bin-cache/godot.zip
+          chmod +x ".godot-bin-cache/${GODOT_BINARY}"
+
+      - name: Run E2E tests via cargo-heckler (temp script)
+        run: |
+          cargo run -p cargo-heckler -- \
+            --godot-bin "${PWD}/.godot-bin-cache/${GODOT_BINARY}" \
+            --godot-project tests/godot \
+            -p gd-heckler-tests \
+            --no-feature \
+            -- --disallow-focus --color=always
+
+      - name: Run E2E tests via explicit scene & print suppression
+        run: |
+          cargo run -p cargo-heckler -- \
+            --godot-bin "${PWD}/.godot-bin-cache/${GODOT_BINARY}" \
+            --godot-project tests/godot \
+            --no-build \
+            --scene res://runner.tscn \
+            -- --suppress-godot-print prints_noisy_godot_log
+
+      - name: Verify expected-failure suite exits with code 1
+        run: |
+          set +e
+          cargo run -p cargo-heckler -- \
+            --godot-bin "${PWD}/.godot-bin-cache/${GODOT_BINARY}" \
+            --godot-project tests/godot \
+            --no-build \
+            -- --ignored --tag expected_fail
+          code=$?
+          set -e
+          if [ "$code" -ne 1 ]; then
+            echo "Expected exit code 1 from failure suite, got $code"
+            exit 1
+          fi
