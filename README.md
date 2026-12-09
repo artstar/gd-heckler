@@ -67,31 +67,24 @@ You can also invoke Godot directly (`godot --headless --path <project> res://run
 ## Example
 
 ```rust
-use crate::player::Player;
-use gd_heckler::prelude::*;
-
-#[gdtest]
-async fn player_runs_and_emits_landed(ctx: TestContext) -> Result<(), String> {
-    let player = ctx.instantiate_scene_with::<Player>("res://scenes/player.tscn", |node| {
-        node.set_name("Hero");
-    });
-    let landed = ctx.watch_typed_signal(player.signals().landed());
-
-    ctx.hold_action_until_physics("move_right", 60, || player.get_position().x > 64.0).await?;
-    wait_until_physics!(ctx, 30, landed.is_emitted(), "pos={:?}", player.get_position())?;
-    landed.assert_emitted_once();
-    Ok(())
+#[cfg(feature = "itest")]
+mod gdtests {
+    use super::Player;
+    use gd_heckler::prelude::*;
+    
+    #[gdtest]
+    async fn player_runs_and_stops(ctx: TestContext) -> Result<(), String> {
+        let player = ctx.instantiate_scene_with::<Player>("res://scenes/player.tscn", |node| {
+            node.set_name("Hero");
+        });
+        let stopped = ctx.watch_typed_signal(player.signals().stopped());
+    
+        ctx.hold_action_until_physics("move_right", 60, || player.get_position().x > 64.0).await?;
+        wait_until_physics!(ctx, 30, stopped.is_emitted(), "pos={:?}", player.get_position())?;
+        stopped.assert_emitted_once();
+        Ok(())
+    }
 }
-
-#[gdtest]
-#[should_panic(expected = "out of bounds")]
-fn panics_as_expected() {
-    panic!("index out of bounds");
-}
-
-#[gdtest]
-#[ignore = "requires multiplayer server"]
-fn skipped_until_opted_in() {}
 ```
 
 ## Documentation
