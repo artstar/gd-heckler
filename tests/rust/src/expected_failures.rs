@@ -44,7 +44,8 @@ fn expected_should_panic_wrong_message() {
 #[gdtest(tag = "expected_fail")]
 #[ignore = "expected failure test"]
 fn leaks_an_orphan_node() {
-    let _leaked = Node::new_alloc();
+    let mut leaked = Node::new_alloc();
+    leaked.set_name("LeakedOrphan");
 }
 
 #[gdtest(allow_orphans, tag = "orphan_opt_out")]

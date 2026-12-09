@@ -8,23 +8,33 @@
 //! # Features
 //!
 //! - **Sync and `async fn` tests** running natively on `godot::task` (await signals, physics or
-//!   process frames, timers, and polling predicates).
-//! - **Per-test scene isolation:** every test receives a fresh sandbox `Node` via
-//!   [`TestContext::root`] that is removed and `queue_free()`'d on teardown.
-//! - **Pre-`_ready()` scene configuration & declarative loading:** load scenes automatically with
-//!   `#[gdtest(scene = "res://...")]` (or `uid://...`), or configure `#[export]` / `OnEditor`
-//!   fields before `_ready()` via [`TestContext::instantiate_scene_with`] and
-//!   [`TestContext::load_scene`].
-//! - **RAII input helpers:** [`TestContext::press_action`], [`TestContext::tap_action`], and
-//!   [`TestContext::hold_action_physics`] track pressed actions and guarantee release on teardown,
-//!   panic, or timeout.
-//! - **Signal spying ([`SignalSpy`]):** [`TestContext::watch_signal`] records emissions and
-//!   arguments, supports [`SignalSpy::await_next`] and [`SignalSpy::assert_emitted_once`], and
-//!   disconnects automatically on drop.
+//!   process frames, timers, and polling predicates with [`wait_until_physics!`] /
+//!   [`wait_until_process!`] diagnostics).
+//! - **Per-test scene isolation & [`ScopedNode`]:** every test receives a fresh sandbox `Node`
+//!   via [`TestContext::root`] that is removed and `queue_free()`'d on teardown, and detached
+//!   nodes can be guarded with [`TestContext::scoped`] so they never leak on panic or early
+//!   return.
+//! - **Declarative, pre-`_ready()`, and arbitrary-parent scene loading:** load scenes
+//!   automatically with `#[gdtest(scene = "res://...")]` (or `uid://...`), configure `#[export]`
+//!   or `OnEditor` fields before `_ready()` via [`TestContext::instantiate_scene_with`] /
+//!   [`TestContext::load_scene`], or attach directly under any parent node with
+//!   [`TestContext::instantiate_scene_into`] and [`TestContext::instantiate_scene_into_with`].
+//! - **RAII input helpers & [`ActionGuard`]:** [`TestContext::hold_action`],
+//!   [`TestContext::hold_action_strength`], [`TestContext::hold_action_until_physics`],
+//!   [`TestContext::hold_action_until_process`], [`TestContext::hold_action_physics`],
+//!   [`TestContext::tap_action`], and [`TestContext::press_action`] guarantee input release on
+//!   drop, teardown, panic, or timeout.
+//! - **Typed and untyped signal spying ([`TypedSignalSpy`] & [`SignalSpy`]):**
+//!   [`TestContext::watch_typed_signal`] decodes `godot-rust` typed signals directly into Rust
+//!   payloads (with [`TypedSignalSpy::assert_last`] and [`TypedSignalSpy::await_next`]), while
+//!   [`TestContext::watch_signal`] records raw `Variant` emissions by name — both disconnect
+//!   automatically on drop.
 //! - **Automatic orphan node leak detection:** leaked orphan nodes fail the test automatically
+//!   with a per-node delta report listing each leaked node's Godot class, name, and instance ID
 //!   (opt out per test with `#[gdtest(allow_orphans)]` or globally via `--no-orphan-check`).
 //! - **Zero-boilerplate CLI launcher (`cargo-heckler`):** builds your GDExtension and runs tests
-//!   inside Godot without maintaining a `.tscn` runner scene.
+//!   inside Godot without maintaining a `.tscn` runner scene, with ANSI-colored terminal output
+//!   (`--color`, [`ColorMode`]) and optional `--suppress-godot-print`.
 //! - **Zero overhead in release builds:** gate `gd-heckler` behind an optional Cargo feature
 //!   (such as `itest`) so test code and the runner node are excluded from production builds.
 //!
@@ -46,11 +56,12 @@
 //!
 //! [dependencies]
 //! godot = "0.5"
-//! gd-heckler = { version = "0.1", optional = true }
+//! gd-heckler = { version = "0.2", optional = true }
 //!
 //! # Optional: configure cargo-heckler defaults (otherwise auto-detected)
 //! [package.metadata.heckler]
 //! godot_project = "../godot"
+//! suppress_godot_print = true
 //! ```
 //!
 //! ## 2. Declare the test runner and write tests anywhere
@@ -109,7 +120,7 @@
 //! cargo heckler --windowed player
 //!
 //! # Forward runner flags directly to gd-heckler
-//! cargo heckler --tag physics --fail-fast
+//! cargo heckler --tag physics --fail-fast --suppress-godot-print
 //!
 //! # Optional: generate `runner.tscn` for Godot Editor F6 runs
 //! cargo heckler init
@@ -135,15 +146,20 @@
 //!
 //! When opened in the **Godot Editor** (**F6** / Run Current Scene), `HecklerRunner` exposes
 //! Inspector properties (`filter`, `include_ignored`, `disallow_focus`, `fail_fast`, `quiet`,
-//! `no_quit`, `default_timeout_secs`, `check_orphans`) that serve as defaults and can be
-//! overridden from the CLI.
+//! `no_quit`, `default_timeout_secs`, `check_orphans`, `suppress_godot_print`) that serve as
+//! defaults and can be overridden from the CLI.
 //!
 //! # Writing Tests with [`#[gdtest]`](macro@gdtest)
 //!
 //! [`#[gdtest]`](macro@gdtest) supports sync or `async` functions taking `()`, [`TestContext`],
 //! `&TestContext`, or `&mut TestContext`, and returning `()` or `Result<(), E: Debug>`.
 //!
-//! ## Sync, `async fn`, and `Result<(), E>`
+//! ## Sync, `async fn`, `Result<(), E>`, and Diagnostic Polling Macros
+//!
+//! Use [`TestContext::wait_until_physics`] / [`TestContext::wait_until_process`] directly, or
+//! use [`wait_until_physics!`] and [`wait_until_process!`] to automatically include the
+//! stringified condition, frame count, optional formatted context, and `file!():line!()` on
+//! timeout:
 //!
 //! ```rust,ignore
 //! use gd_heckler::prelude::*;
@@ -163,17 +179,26 @@
 //! #[gdtest]
 //! async fn waits_for_physics(ctx: TestContext) -> Result<(), String> {
 //!     ctx.physics_frames(3).await;
-//!     ctx.wait_until_physics(10, || true).await?;
+//!     wait_until_physics!(ctx, 10, true)?;
+//!     wait_until_process!(ctx, 10, ctx.root().is_inside_tree(), "root={:?}", ctx.root())?;
 //!     Ok(())
 //! }
 //! ```
 //!
-//! ## Declarative & Pre-`_ready()` Scene Configuration
+//! ## Declarative, Pre-`_ready()`, Arbitrary-Parent Scene Loading & [`ScopedNode`]
 //!
-//! Use `#[gdtest(scene = "res://...")]` (or `"uid://..."`) to instantiate a scene into the
-//! sandbox automatically and fetch its root with [`TestContext::scene_root`]. When you need to
-//! configure `#[export]` or `OnEditor` fields *before* `_ready()` runs, use
-//! [`TestContext::instantiate_scene_with`] or [`TestContext::load_scene`]:
+//! - Use `#[gdtest(scene = "res://...")]` (or `"uid://..."`) to instantiate a scene into the
+//!   sandbox automatically and fetch its root with [`TestContext::scene_root`].
+//! - Configure `#[export]` or `OnEditor` fields *before* `_ready()` runs with
+//!   [`TestContext::instantiate_scene_with`] (or [`TestContext::try_instantiate_scene_with`])
+//!   and [`TestContext::load_scene`].
+//! - Attach a scene directly under an arbitrary parent node (such as a level container,
+//!   `SubViewport`, or `CanvasLayer`) with [`TestContext::instantiate_scene_into`] and
+//!   [`TestContext::instantiate_scene_into_with`] (plus fallible
+//!   [`TestContext::try_instantiate_scene_into`] and
+//!   [`TestContext::try_instantiate_scene_into_with`]).
+//! - Wrap detached nodes in [`ScopedNode`] via [`TestContext::scoped`] so they are freed on drop
+//!   if an assertion fails or a panic unwinds before attachment.
 //!
 //! ```rust,ignore
 //! use gd_heckler::prelude::*;
@@ -190,62 +215,113 @@
 //! }
 //!
 //! #[gdtest]
-//! fn configures_scene_before_ready(ctx: TestContext) {
-//!     let enemy = ctx.instantiate_scene_with::<Node2D>("res://scenes/enemy.tscn", |node| {
-//!         node.set_name("Boss");
+//! fn configures_scenes_and_guards_detached_nodes(ctx: TestContext) {
+//!     // Configure before `_ready()` and attach to the sandbox root:
+//!     let arena = ctx.instantiate_scene_with::<Node2D>("res://scenes/arena.tscn", |node| {
+//!         node.set_name("Arena");
 //!     });
-//!     assert_eq!(enemy.get_name(), "Boss".into());
 //!
-//!     // Or load detached, configure manually, then attach to the sandbox:
-//!     let mut detached = ctx.load_scene::<Node2D>("res://scenes/enemy.tscn");
+//!     // Instantiate directly into an arbitrary parent node (with or without pre-`_ready()` config):
+//!     let _prop = ctx.instantiate_scene_into::<Node2D>(&arena, "res://scenes/crate.tscn");
+//!     let boss = ctx.instantiate_scene_into_with::<Node2D>(&arena, "res://scenes/enemy.tscn", |n| {
+//!         n.set_name("Boss");
+//!     });
+//!     assert_eq!(boss.get_parent(), Some(arena.clone().upcast::<Node>()));
+//!
+//!     // Guard a detached node with ScopedNode so it cannot leak on early return or panic:
+//!     let mut detached = ctx.scoped(ctx.load_scene::<Node2D>("res://scenes/enemy.tscn"));
 //!     detached.set_position(Vector2::new(32.0, 0.0));
-//!     ctx.add_child(&detached);
+//!     ctx.add_child(&*detached); // Once inside the tree, ScopedNode leaves it alone on drop.
 //! }
 //! ```
 //!
-//! ## RAII Input Simulation
+//! ## RAII Input Simulation & [`ActionGuard`]
 //!
-//! Actions pressed via [`TestContext::hold_action_physics`], [`TestContext::tap_action`], or
-//! [`TestContext::press_action`] are tracked per test and automatically released on teardown,
-//! panic, or cancellation:
+//! All input helpers track pressed actions and guarantee release on drop, teardown, panic, or
+//! timeout:
+//!
+//! - Scoped guards: [`TestContext::hold_action`] and [`TestContext::hold_action_strength`]
+//!   return an [`ActionGuard`] that releases the action when dropped (or explicitly via
+//!   [`ActionGuard::release`]).
+//! - Predicate-driven holds: [`TestContext::hold_action_until_physics`] and
+//!   [`TestContext::hold_action_until_process`] hold an action pressed while polling a condition
+//!   and release it automatically on success, timeout, or cancellation.
+//! - Frame-counted & manual helpers: [`TestContext::hold_action_physics`],
+//!   [`TestContext::hold_action_process`], [`TestContext::tap_action`],
+//!   [`TestContext::press_action`], and [`TestContext::press_action_strength`].
 //!
 //! ```rust,ignore
 //! use gd_heckler::prelude::*;
+//! use godot::classes::Node2D;
 //!
 //! #[gdtest(scene = "res://scenes/player.tscn")]
-//! async fn player_moves_and_jumps(ctx: TestContext) {
-//!     ctx.hold_action_physics("right", 10).await;
-//!     ctx.tap_action("jump").await;
+//! async fn player_moves_and_jumps(ctx: TestContext) -> Result<(), String> {
+//!     let player = ctx.scene_root::<Node2D>();
+//!
+//!     // Hold "right" until the player crosses x > 64.0 (released automatically either way):
+//!     ctx.hold_action_until_physics("right", 60, || player.get_position().x > 64.0).await?;
+//!
+//!     // Hold an analog action for the duration of a lexical scope using ActionGuard:
+//!     {
+//!         let _sprint = ctx.hold_action_strength("sprint", 0.75);
+//!         ctx.tap_action("jump").await;
+//!     }
+//!     Ok(())
 //! }
 //! ```
 //!
-//! ## Signal Spying
+//! ## Typed & Untyped Signal Spying ([`TypedSignalSpy`] & [`SignalSpy`])
 //!
-//! [`TestContext::watch_signal`] attaches a [`SignalSpy`] that records every emission and its
-//! `Variant` arguments, supports [`SignalSpy::await_next`] and assertion helpers like
-//! [`SignalSpy::assert_emitted_once`], and disconnects automatically when dropped:
+//! - **Typed ([`TypedSignalSpy`]):** [`TestContext::watch_typed_signal`] connects directly to a
+//!   `godot-rust` typed signal (such as `node.signals().my_signal()`) and decodes arguments into
+//!   Rust types automatically via [`SignalPayload`]:
+//!   - 0-argument signals decode to `()` (`TypedSignalSpy<()>`).
+//!   - 1-argument signals unwrap directly to `A` (e.g. `TypedSignalSpy<Vector2>` instead of
+//!     `TypedSignalSpy<(Vector2,)>`).
+//!   - Multi-argument signals (2–8 args) decode to tuples `(A, B, ...)`.
+//!   - Provides [`TypedSignalSpy::assert_last`], [`TypedSignalSpy::last`],
+//!     [`TypedSignalSpy::emissions`], [`TypedSignalSpy::await_next`], and
+//!     [`TypedSignalSpy::assert_emitted_once`] / [`TypedSignalSpy::assert_emitted_times`] /
+//!     [`TypedSignalSpy::assert_not_emitted`].
+//! - **Untyped ([`SignalSpy`]):** [`TestContext::watch_signal`] connects by string signal name
+//!   (ideal for GDScript or dynamic signals), recording raw `Vec<Variant>` payloads with
+//!   [`SignalSpy::await_next`] and the same assertion helpers.
+//!
+//! Both spies disconnect automatically when dropped.
 //!
 //! ```rust,ignore
 //! use gd_heckler::prelude::*;
 //! use godot::classes::Node;
 //!
 //! #[gdtest(scene = "res://scenes/door.tscn")]
-//! async fn door_emits_opened_signal(ctx: TestContext) -> Result<(), String> {
-//!     let mut door = ctx.scene_root::<Node>();
-//!     let spy = ctx.watch_signal(&door, "opened");
+//! async fn door_emits_signals(ctx: TestContext) -> Result<(), String> {
+//!     let mut door = ctx.scene_root::<Door>();
 //!
-//!     door.call_deferred("open", &[]);
-//!     let args = spy.await_next(10).await?;
-//!     spy.assert_emitted_once();
-//!     assert!(!args.is_empty());
+//!     // Type-safe spy on a Rust #[signal] (single-arg `fn opened(by: GString)` unwraps to GString):
+//!     let typed_spy = ctx.watch_typed_signal(door.signals().opened());
+//!     // Untyped spy by signal name (works with GDScript or built-in signals too):
+//!     let raw_spy = ctx.watch_signal(&door, "opened");
+//!
+//!     door.call_deferred("open", &["Hero".to_variant()]);
+//!     let opener = typed_spy.await_next(10).await?;
+//!     typed_spy.assert_emitted_once();
+//!     typed_spy.assert_last("Hero".into());
+//!     assert_eq!(opener, "Hero".into());
+//!     raw_spy.assert_emitted_once();
 //!     Ok(())
 //! }
 //! ```
 //!
-//! ## Standard Test Attributes, Focus, Tags, Timeouts & Orphans
+//! ## Standard Test Attributes, Focus, Tags, Timeouts & Orphan Leak Detection
 //!
 //! Standard Rust `#[should_panic]` and `#[ignore]` attributes placed below
-//! [`#[gdtest]`](macro@gdtest) are recognized automatically alongside `#[gdtest(...)]` options:
+//! [`#[gdtest]`](macro@gdtest) are recognized automatically alongside `#[gdtest(...)]` options.
+//!
+//! By default, every test is checked for leaked orphan nodes after sandbox teardown. When a
+//! test leaks nodes outside the sandbox, `gd-heckler` diffs Godot's orphan node IDs before and
+//! after the test and fails with a detailed report listing each leaked node's class, name, and
+//! instance ID (e.g. `Node2D ("LooseEnemy", id=123456789)`). Opt out per test with
+//! `#[gdtest(allow_orphans)]` or globally with `--no-orphan-check`.
 //!
 //! ```rust,ignore
 //! use gd_heckler::prelude::*;
@@ -304,6 +380,8 @@
 //! | `--fail-fast` | Stop executing tests after the first failure. |
 //! | `--timeout <secs>` | Default per-test timeout in seconds for async tests (default: `10.0`). |
 //! | `--no-orphan-check` | Disable automatic orphan node leak detection (enabled by default). |
+//! | `--color <auto\|always\|never>` | Control ANSI colorization of headless terminal output (see [`ColorMode`]; respects `NO_COLOR` and `CLICOLOR_FORCE` in `auto` mode). |
+//! | `--suppress-godot-print` | Silence Godot `godot_print!()` and GDScript `print()` output while tests execute (also configurable via Inspector `suppress_godot_print` or `[package.metadata.heckler]`). |
 //! | `-q`, `--quiet` | Suppress per-test output lines for passing and ignored tests (still prints failures and summary). |
 //! | `--no-quit` | Keep Godot open after the test run finishes (do not call `SceneTree::quit()`). |
 //!
@@ -332,8 +410,14 @@
 //! - [`declare_test_runner!`] — generates the `HecklerRunner` Godot `Node` class.
 //! - [`TestContext`] — per-test sandbox, scene helpers, RAII input simulation, signal spying, and
 //!   async frame/timer utilities.
-//! - [`SignalSpy`] — records, awaits, and asserts Godot signal emissions.
-//! - [`RunnerConfig`] — runtime configuration and CLI flag parser.
+//! - [`ScopedNode`] — RAII guard that frees detached nodes on drop if not added to the tree.
+//! - [`ActionGuard`] — RAII guard that holds an input action pressed and releases it on drop.
+//! - [`TypedSignalSpy`] — type-safe signal spy decoding `godot-rust` typed signal payloads.
+//! - [`SignalSpy`] — untyped signal spy recording raw `Variant` emissions by signal name.
+//! - [`wait_until_physics!`] / [`wait_until_process!`] — diagnostic polling macros with
+//!   expression, frame count, and source-location reporting on timeout.
+//! - [`RunnerConfig`] & [`ColorMode`] — runtime configuration, color settings, and CLI flag
+//!   parser.
 
 pub mod config;
 pub mod context;
@@ -346,20 +430,115 @@ pub mod report;
 pub mod runner;
 pub mod signal;
 
-pub use config::RunnerConfig;
-pub use context::TestContext;
+pub use config::{ColorMode, RunnerConfig};
+pub use context::{ScopedNode, TestContext};
 pub use gd_heckler_macros::gdtest;
-pub use signal::SignalSpy;
+pub use input::ActionGuard;
+pub use signal::{IntoTypedSignal, SignalPayload, SignalSpy, TypedSignalSpy};
 
 #[doc(hidden)]
 pub mod __private {
-    pub use crate::config::RunnerConfig;
+    pub use crate::config::{ColorMode, RunnerConfig};
     pub use crate::context::TestContext;
     pub use crate::registry::{
         BoxFuture, IgnoreSpec, IntoTestResult, ShouldPanic, TestCase, TestFn,
     };
     pub use crate::runner::start_runner;
     pub use inventory;
+}
+
+/// Polls `$cond` across up to `$max_frames` physics frames via [`TestContext::wait_until_physics`],
+/// returning a diagnostic `Err(String)` with the stringified condition expression, frame count,
+/// optional formatted context, and source location (`file!():line!()`) on timeout.
+///
+/// # Examples
+/// ```rust,ignore
+/// wait_until_physics!(ctx, 60, player.get_position().x > 100.0)?;
+/// wait_until_physics!(
+///     ctx,
+///     60,
+///     player.get_position().x > 100.0,
+///     "pos={:?}",
+///     player.get_position()
+/// )?;
+/// ```
+#[macro_export]
+macro_rules! wait_until_physics {
+    ($ctx:expr, $max_frames:expr, $cond:expr $(,)?) => {{
+        let __gd_heckler_max_frames = $max_frames;
+        ($ctx)
+            .wait_until_physics(__gd_heckler_max_frames, || ($cond))
+            .await
+            .map_err(|_| {
+                ::std::format!(
+                    "condition `{}` not met after {} physics frame(s) at {}:{}",
+                    ::std::stringify!($cond),
+                    __gd_heckler_max_frames,
+                    ::std::file!(),
+                    ::std::line!(),
+                )
+            })
+    }};
+    ($ctx:expr, $max_frames:expr, $cond:expr, $($arg:tt)+) => {{
+        let __gd_heckler_max_frames = $max_frames;
+        ($ctx)
+            .wait_until_physics(__gd_heckler_max_frames, || ($cond))
+            .await
+            .map_err(|_| {
+                ::std::format!(
+                    "condition `{}` not met after {} physics frame(s) ({}) at {}:{}",
+                    ::std::stringify!($cond),
+                    __gd_heckler_max_frames,
+                    ::std::format_args!($($arg)+),
+                    ::std::file!(),
+                    ::std::line!(),
+                )
+            })
+    }};
+}
+
+/// Polls `$cond` across up to `$max_frames` process frames via [`TestContext::wait_until_process`],
+/// returning a diagnostic `Err(String)` with the stringified condition expression, frame count,
+/// optional formatted context, and source location (`file!():line!()`) on timeout.
+///
+/// # Examples
+/// ```rust,ignore
+/// wait_until_process!(ctx, 30, label.is_visible())?;
+/// wait_until_process!(ctx, 30, label.is_visible(), "text={}", label.get_text())?;
+/// ```
+#[macro_export]
+macro_rules! wait_until_process {
+    ($ctx:expr, $max_frames:expr, $cond:expr $(,)?) => {{
+        let __gd_heckler_max_frames = $max_frames;
+        ($ctx)
+            .wait_until_process(__gd_heckler_max_frames, || ($cond))
+            .await
+            .map_err(|_| {
+                ::std::format!(
+                    "condition `{}` not met after {} process frame(s) at {}:{}",
+                    ::std::stringify!($cond),
+                    __gd_heckler_max_frames,
+                    ::std::file!(),
+                    ::std::line!(),
+                )
+            })
+    }};
+    ($ctx:expr, $max_frames:expr, $cond:expr, $($arg:tt)+) => {{
+        let __gd_heckler_max_frames = $max_frames;
+        ($ctx)
+            .wait_until_process(__gd_heckler_max_frames, || ($cond))
+            .await
+            .map_err(|_| {
+                ::std::format!(
+                    "condition `{}` not met after {} process frame(s) ({}) at {}:{}",
+                    ::std::stringify!($cond),
+                    __gd_heckler_max_frames,
+                    ::std::format_args!($($arg)+),
+                    ::std::file!(),
+                    ::std::line!(),
+                )
+            })
+    }};
 }
 
 /// Declares a Godot `Node` class that runs all registered `#[gdtest]` tests on `_ready()`.
@@ -417,6 +596,10 @@ macro_rules! declare_test_runner {
             #[export]
             #[init(val = true)]
             check_orphans: bool,
+
+            /// Suppress Godot `godot_print!()` and GDScript `print()` output during test execution.
+            #[export]
+            suppress_godot_print: bool,
         }
 
         #[::godot::prelude::godot_api]
@@ -454,6 +637,8 @@ macro_rules! declare_test_runner {
                     no_quit: self.no_quit,
                     default_timeout_secs: timeout,
                     check_orphans: self.check_orphans,
+                    color: $crate::__private::ColorMode::Auto,
+                    suppress_godot_print: self.suppress_godot_print,
                 };
 
                 let runner_node = self.to_gd().upcast::<::godot::classes::Node>();

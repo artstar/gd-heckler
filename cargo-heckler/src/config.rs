@@ -44,6 +44,7 @@ pub struct ResolvedRunConfig {
     pub runner_class: String,
     pub import: bool,
     pub verbose_godot: bool,
+    pub suppress_godot_print: bool,
     pub forwarded_args: Vec<String>,
 }
 
@@ -88,6 +89,7 @@ struct HecklerMetadata {
     godot_bin: Option<String>,
     scene: Option<String>,
     runner_class: Option<String>,
+    suppress_godot_print: Option<bool>,
 }
 
 #[derive(Debug, Default)]
@@ -99,6 +101,7 @@ struct ResolvedMetadata {
     godot_bin: Option<String>,
     scene: Option<String>,
     runner_class: Option<String>,
+    suppress_godot_print: Option<bool>,
     has_itest_feature: bool,
 }
 
@@ -131,6 +134,11 @@ impl ResolvedMetadata {
             && let Some(runner_class) = meta.runner_class.filter(|s| !s.is_empty())
         {
             self.runner_class = Some(runner_class);
+        }
+        if self.suppress_godot_print.is_none()
+            && let Some(suppress) = meta.suppress_godot_print
+        {
+            self.suppress_godot_print = Some(suppress);
         }
     }
 }
@@ -186,6 +194,7 @@ pub fn resolve_run_config(
         runner_class,
         import: args.import,
         verbose_godot: args.verbose_godot,
+        suppress_godot_print: meta.suppress_godot_print == Some(true),
         forwarded_args: args.forwarded_args.clone(),
     })
 }
@@ -866,5 +875,87 @@ runner_class = "MetaRunner"
     fn normalize_path_collapses_dots() {
         let p = normalize_path(Path::new("/a/b/./c/../d"));
         assert_eq!(p, PathBuf::from("/a/b/d"));
+    }
+
+    #[test]
+    fn suppress_godot_print_metadata_resolution() {
+        let td = TestDir::new("suppress_godot_print");
+        td.write(
+            "Cargo.toml",
+            r#"
+[workspace]
+members = ["crates/a", "crates/b"]
+
+[workspace.metadata.heckler]
+suppress_godot_print = true
+"#,
+        );
+        td.write(
+            "crates/a/Cargo.toml",
+            r#"
+[package]
+name = "crate-a"
+version = "0.1.0"
+"#,
+        );
+        td.write(
+            "crates/b/Cargo.toml",
+            r#"
+[package]
+name = "crate-b"
+version = "0.1.0"
+
+[package.metadata.heckler]
+suppress_godot_print = false
+"#,
+        );
+        td.write("godot/project.godot", "");
+
+        // Inherits `suppress_godot_print = true` from workspace metadata.
+        let cfg_a = resolve_run_config(
+            &RunArgs::default(),
+            &td.path.join("crates/a"),
+            &EnvVars::default(),
+        )
+        .unwrap();
+        assert!(cfg_a.suppress_godot_print);
+
+        // Package-level `suppress_godot_print = false` overrides workspace `true`.
+        let cfg_b = resolve_run_config(
+            &RunArgs::default(),
+            &td.path.join("crates/b"),
+            &EnvVars::default(),
+        )
+        .unwrap();
+        assert!(!cfg_b.suppress_godot_print);
+
+        // Standalone package with `suppress_godot_print = true`.
+        let td2 = TestDir::new("suppress_godot_print_pkg");
+        td2.write(
+            "Cargo.toml",
+            r#"
+[package]
+name = "demo"
+version = "0.1.0"
+
+[package.metadata.heckler]
+suppress_godot_print = true
+"#,
+        );
+        td2.write("godot/project.godot", "");
+        let cfg_pkg =
+            resolve_run_config(&RunArgs::default(), &td2.path, &EnvVars::default()).unwrap();
+        assert!(cfg_pkg.suppress_godot_print);
+
+        // Defaults to false when omitted.
+        let td3 = TestDir::new("suppress_godot_print_default");
+        td3.write(
+            "Cargo.toml",
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+        );
+        td3.write("godot/project.godot", "");
+        let cfg_default =
+            resolve_run_config(&RunArgs::default(), &td3.path, &EnvVars::default()).unwrap();
+        assert!(!cfg_default.suppress_godot_print);
     }
 }

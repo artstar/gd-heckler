@@ -1,3 +1,16 @@
+/// Controls whether ANSI color escape codes are emitted in terminal output.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum ColorMode {
+    /// Emit ANSI colors automatically when running headless on a terminal (respecting
+    /// `NO_COLOR` and `CLICOLOR_FORCE`), and never in windowed/editor mode.
+    #[default]
+    Auto,
+    /// Always emit ANSI colors when running headless.
+    Always,
+    /// Never emit ANSI colors.
+    Never,
+}
+
 /// Runtime configuration controlling test selection, timeouts, and output behavior.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RunnerConfig {
@@ -22,6 +35,11 @@ pub struct RunnerConfig {
     pub default_timeout_secs: f64,
     /// Fail tests that leak orphan nodes outside the per-test sandbox (`--no-orphan-check` disables).
     pub check_orphans: bool,
+    /// Controls ANSI colorization of headless terminal output (`--color <auto|always|never>`).
+    pub color: ColorMode,
+    /// Suppress Godot `godot_print!()` / GDScript `print()` output during test execution
+    /// (`--suppress-godot-print`).
+    pub suppress_godot_print: bool,
 }
 
 impl Default for RunnerConfig {
@@ -37,6 +55,8 @@ impl Default for RunnerConfig {
             no_quit: false,
             default_timeout_secs: 10.0,
             check_orphans: true,
+            color: ColorMode::Auto,
+            suppress_godot_print: false,
         }
     }
 }
@@ -56,6 +76,8 @@ impl RunnerConfig {
     /// - `--no-quit`
     /// - `--no-orphan-check`
     /// - `--timeout <secs>` / `--timeout=<secs>`
+    /// - `--color <auto|always|never>` / `--color=<auto|always|never>`
+    /// - `--suppress-godot-print`
     pub fn parse_args(&mut self, args: &[String]) -> Result<(), String> {
         let mut cli_filters: Vec<String> = Vec::new();
         let mut cli_tags: Vec<String> = Vec::new();
@@ -100,6 +122,13 @@ impl RunnerConfig {
                 let val = next_value(args, &mut i, "--timeout")?;
                 self.default_timeout_secs = parse_timeout(val)?;
                 i += 1;
+            } else if let Some(val) = arg.strip_prefix("--color=") {
+                self.color = parse_color_mode(val)?;
+                i += 1;
+            } else if arg == "--color" {
+                let val = next_value(args, &mut i, "--color")?;
+                self.color = parse_color_mode(val)?;
+                i += 1;
             } else if arg == "--include-ignored" {
                 self.include_ignored = true;
                 i += 1;
@@ -120,6 +149,9 @@ impl RunnerConfig {
                 i += 1;
             } else if arg == "--no-orphan-check" {
                 self.check_orphans = false;
+                i += 1;
+            } else if arg == "--suppress-godot-print" {
+                self.suppress_godot_print = true;
                 i += 1;
             } else if arg.starts_with('-') {
                 return Err(format!("unknown option: {arg}"));
@@ -175,6 +207,17 @@ fn parse_timeout(raw: &str) -> Result<f64, String> {
     Ok(secs)
 }
 
+fn parse_color_mode(raw: &str) -> Result<ColorMode, String> {
+    match raw {
+        "auto" => Ok(ColorMode::Auto),
+        "always" => Ok(ColorMode::Always),
+        "never" => Ok(ColorMode::Never),
+        _ => Err(format!(
+            "invalid --color value '{raw}': expected 'auto', 'always', or 'never'"
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -196,6 +239,8 @@ mod tests {
         assert!(!cfg.no_quit);
         assert_eq!(cfg.default_timeout_secs, 10.0);
         assert!(cfg.check_orphans);
+        assert_eq!(cfg.color, ColorMode::Auto);
+        assert!(!cfg.suppress_godot_print);
     }
 
     #[test]
@@ -216,6 +261,9 @@ mod tests {
             "-q",
             "--no-quit",
             "--no-orphan-check",
+            "--suppress-godot-print",
+            "--color",
+            "always",
             "--timeout",
             "25.5",
         ]);
@@ -229,7 +277,22 @@ mod tests {
         assert!(cfg.quiet);
         assert!(cfg.no_quit);
         assert!(!cfg.check_orphans);
+        assert!(cfg.suppress_godot_print);
+        assert_eq!(cfg.color, ColorMode::Always);
         assert_eq!(cfg.default_timeout_secs, 25.5);
+    }
+
+    #[test]
+    fn parses_color_modes_both_forms() {
+        let mut cfg = RunnerConfig::default();
+        cfg.parse_args(&to_strings(&["--color=never"])).unwrap();
+        assert_eq!(cfg.color, ColorMode::Never);
+
+        cfg.parse_args(&to_strings(&["--color", "auto"])).unwrap();
+        assert_eq!(cfg.color, ColorMode::Auto);
+
+        cfg.parse_args(&to_strings(&["--color=always"])).unwrap();
+        assert_eq!(cfg.color, ColorMode::Always);
     }
 
     #[test]
@@ -268,6 +331,10 @@ mod tests {
         assert!(cfg.parse_args(&to_strings(&["--timeout=abc"])).is_err());
         assert!(cfg.parse_args(&to_strings(&["--tag="])).is_err());
         assert!(cfg.parse_args(&to_strings(&["--filter="])).is_err());
+        assert!(cfg.parse_args(&to_strings(&["--color"])).is_err());
+        assert!(cfg.parse_args(&to_strings(&["--color="])).is_err());
+        assert!(cfg.parse_args(&to_strings(&["--color=rainbow"])).is_err());
+        assert!(cfg.parse_args(&to_strings(&["--color", "yes"])).is_err());
     }
 
     #[test]

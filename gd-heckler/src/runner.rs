@@ -1,8 +1,9 @@
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use godot::classes::performance::Monitor;
-use godot::classes::{Node, Os, Performance, SceneTree};
-use godot::obj::{Gd, NewAlloc, Singleton};
+use godot::classes::{Engine, Node, Object, Os, Performance, SceneTree};
+use godot::obj::{Gd, InstanceId, NewAlloc, Singleton};
 
 use crate::config::RunnerConfig;
 use crate::context::TestContext;
@@ -10,6 +11,27 @@ use crate::future::{CatchUnwindFuture, Either, Select2};
 use crate::panic::{PanicCaptureGuard, PanicInfo, catch_sync};
 use crate::registry::{ShouldPanic, TestCase, TestFn, collect_tests};
 use crate::report::{FailureReason, Reporter, RunSummary, TestOutcome, TestResult};
+
+/// RAII guard that temporarily suppresses Godot stdout printing (`godot_print!()`, GDScript
+/// `print()`) while a test executes, restoring the previous setting on drop.
+struct PrintSuppressGuard {
+    prev_enabled: bool,
+}
+
+impl PrintSuppressGuard {
+    fn activate() -> Self {
+        let mut engine = Engine::singleton();
+        let prev_enabled = engine.is_printing_to_stdout();
+        engine.set_print_to_stdout(false);
+        Self { prev_enabled }
+    }
+}
+
+impl Drop for PrintSuppressGuard {
+    fn drop(&mut self) {
+        Engine::singleton().set_print_to_stdout(self.prev_enabled);
+    }
+}
 
 /// Spawns the `gd-heckler` test runner on Godot's async task runtime.
 pub fn start_runner(runner_node: Gd<Node>, base_config: RunnerConfig) {
@@ -27,7 +49,7 @@ async fn run_all(mut runner_node: Gd<Node>, mut config: RunnerConfig) {
         .collect();
 
     if let Err(err) = config.parse_args(&cli_args) {
-        let reporter = Reporter::detect(false);
+        let reporter = Reporter::detect(false, config.color);
         reporter.print_error(&err);
         if !config.no_quit && runner_node.is_inside_tree() {
             let mut tree = runner_node.get_tree();
@@ -36,7 +58,7 @@ async fn run_all(mut runner_node: Gd<Node>, mut config: RunnerConfig) {
         return;
     }
 
-    let reporter = Reporter::detect(config.quiet);
+    let reporter = Reporter::detect(config.quiet, config.color);
     let mut tree = runner_node.get_tree();
 
     // Wait one physics frame so Godot's SceneTree and PhysicsServer are fully initialized.
@@ -137,18 +159,26 @@ async fn execute_single_test(
 ) -> TestResult {
     let start = Instant::now();
     let check_orphans = config.check_orphans && !test.allow_orphans;
-    let orphans_before = if check_orphans {
-        orphan_node_count()
+    let (orphans_before, orphan_ids_before) = if check_orphans {
+        (orphan_node_count(), snapshot_orphan_ids())
     } else {
-        0
+        (0, HashSet::new())
     };
+
+    let _print_guard = config
+        .suppress_godot_print
+        .then(PrintSuppressGuard::activate);
 
     let mut sandbox = Node::new_alloc();
     sandbox.set_name(&format!("HecklerSandbox_{}", sanitize_node_name(test.name)));
     runner_node.add_child(&sandbox);
 
     let scene_root_result = match test.scene {
-        Some(path) => match TestContext::try_instantiate_scene_into::<Node>(&sandbox, path) {
+        Some(path) => match TestContext::try_instantiate_scene_into_parent::<Node, Node>(
+            &sandbox,
+            path,
+            |_| {},
+        ) {
             Ok(node) => Ok(Some(node)),
             Err(error) => Err(FailureReason::SceneLoadFailed { path, error }),
         },
@@ -213,8 +243,11 @@ async fn execute_single_test(
             orphans_after = orphan_node_count();
         }
         if orphans_after > orphans_before {
+            let orphan_ids_after = snapshot_orphan_ids();
+            let details = describe_orphan_delta(&orphan_ids_before, &orphan_ids_after);
             TestOutcome::Failed(FailureReason::OrphanNodes {
                 count: orphans_after - orphans_before,
+                details,
             })
         } else {
             outcome
@@ -222,6 +255,8 @@ async fn execute_single_test(
     } else {
         outcome
     };
+
+    drop(_print_guard);
 
     TestResult {
         test,
@@ -232,6 +267,39 @@ async fn execute_single_test(
 
 fn orphan_node_count() -> i64 {
     Performance::singleton().get_monitor(Monitor::OBJECT_ORPHAN_NODE_COUNT) as i64
+}
+
+fn snapshot_orphan_ids() -> HashSet<i64> {
+    Node::get_orphan_node_ids().iter_shared().collect()
+}
+
+fn describe_orphan_delta(before: &HashSet<i64>, after: &HashSet<i64>) -> Vec<String> {
+    let mut leaked_ids: Vec<i64> = after.difference(before).copied().collect();
+    leaked_ids.sort_unstable();
+    leaked_ids.into_iter().map(describe_orphan_id).collect()
+}
+
+fn describe_orphan_id(id: i64) -> String {
+    let Some(iid) = InstanceId::try_from_i64(id) else {
+        return format!("<freed> (id={id})");
+    };
+    let Ok(obj) = Gd::<Object>::try_from_instance_id(iid) else {
+        return format!("<freed> (id={id})");
+    };
+    if !obj.is_instance_valid() {
+        return format!("<freed> (id={id})");
+    }
+    let class = obj.get_class().to_string();
+    if let Ok(node) = obj.try_cast::<Node>() {
+        let name = node.get_name().to_string();
+        if name.is_empty() {
+            format!("{class} (id={id})")
+        } else {
+            format!("{class} (\"{name}\", id={id})")
+        }
+    } else {
+        format!("{class} (id={id})")
+    }
 }
 
 fn sanitize_node_name(name: &str) -> String {

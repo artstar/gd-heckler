@@ -2,6 +2,7 @@ use std::error::Error;
 
 use gd_heckler::prelude::*;
 use godot::classes::Node;
+use godot::global::godot_print;
 use godot::obj::NewAlloc;
 
 #[gdtest]
@@ -116,4 +117,9 @@ fn orphan_node_count_tracks_alloc_and_free(ctx: &TestContext) {
         base,
         "freeing the detached Node should return orphan_node_count to baseline"
     );
+}
+
+#[gdtest]
+fn prints_noisy_godot_log() {
+    godot_print!("GD_HECKLER_NOISY_LOG_MARKER");
 }

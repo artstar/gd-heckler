@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::collections::BTreeSet;
+use std::fmt;
 use std::rc::Rc;
 
 use godot::classes::Input;
@@ -72,9 +73,13 @@ pub(crate) fn release_all(tracker: &Rc<RefCell<InputTracker>>) {
     }
 }
 
-/// Internal RAII guard that presses an action on construction and ensures it is
-/// released even if the owning async future is cancelled or panicked.
-pub(crate) struct ActionGuard {
+/// RAII guard that holds an input action pressed and releases it automatically when dropped.
+///
+/// Created via [`crate::TestContext::hold_action`] or
+/// [`crate::TestContext::hold_action_strength`]. Guaranteed to release the action even if the
+/// test returns early, panics, or times out.
+#[must_use = "ActionGuard releases the action immediately if dropped"]
+pub struct ActionGuard {
     tracker: Rc<RefCell<InputTracker>>,
     action: Option<String>,
 }
@@ -88,10 +93,31 @@ impl ActionGuard {
         }
     }
 
-    pub(crate) fn release(mut self) {
+    pub(crate) fn press_strength(
+        tracker: Rc<RefCell<InputTracker>>,
+        action: &str,
+        strength: f32,
+    ) -> Self {
+        press_action_strength(&tracker, action, strength);
+        Self {
+            tracker,
+            action: Some(action.to_string()),
+        }
+    }
+
+    /// Explicitly releases the held action now instead of waiting for the guard to drop.
+    pub fn release(mut self) {
         if let Some(action) = self.action.take() {
             release_action(&self.tracker, &action);
         }
+    }
+}
+
+impl fmt::Debug for ActionGuard {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ActionGuard")
+            .field("action", &self.action)
+            .finish()
     }
 }
 

@@ -1,9 +1,103 @@
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::ffi::OsStr;
+use std::io::{self, BufRead, BufReader, IsTerminal, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::thread;
 
 use crate::config::ResolvedRunConfig;
+
+/// Terminal and environment state used to decide automatic `--color` forwarding.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ColorEnv {
+    /// Whether `NO_COLOR` is set to a non-empty value.
+    pub no_color: bool,
+    /// Whether `CLICOLOR_FORCE` is set to a non-empty value other than `"0"`.
+    pub clicolor_force: bool,
+    /// Whether `cargo-heckler`'s own stdout is attached to a terminal.
+    pub is_terminal: bool,
+}
+
+impl ColorEnv {
+    /// Captures color-related environment variables and stdout TTY state from the current process.
+    pub fn from_process() -> Self {
+        Self::from_raw(
+            std::env::var_os("NO_COLOR").as_deref(),
+            std::env::var_os("CLICOLOR_FORCE").as_deref(),
+            io::stdout().is_terminal(),
+        )
+    }
+
+    /// Constructs a `ColorEnv` from raw `NO_COLOR` / `CLICOLOR_FORCE` values and TTY state.
+    pub fn from_raw(
+        no_color: Option<&OsStr>,
+        clicolor_force: Option<&OsStr>,
+        is_terminal: bool,
+    ) -> Self {
+        Self {
+            no_color: no_color.is_some_and(|v| !v.is_empty()),
+            clicolor_force: clicolor_force.is_some_and(|v| v != "0" && !v.is_empty()),
+            is_terminal,
+        }
+    }
+}
+
+/// Returns `true` if `forwarded_args` already specifies `--color` or `--color=...` before any `--`.
+pub fn has_color_arg(forwarded_args: &[String]) -> bool {
+    for arg in forwarded_args {
+        if arg == "--" {
+            break;
+        }
+        if arg == "--color" || arg.starts_with("--color=") {
+            return true;
+        }
+    }
+    false
+}
+
+/// Returns `true` if `forwarded_args` already specifies `--suppress-godot-print` before any `--`.
+pub fn has_suppress_godot_print_arg(forwarded_args: &[String]) -> bool {
+    for arg in forwarded_args {
+        if arg == "--" {
+            break;
+        }
+        if arg == "--suppress-godot-print" {
+            return true;
+        }
+    }
+    false
+}
+
+/// Determines the `--color=...` flag to inject, or `None` if the user already specified one.
+pub fn resolve_color_arg(forwarded_args: &[String], color_env: ColorEnv) -> Option<&'static str> {
+    if has_color_arg(forwarded_args) {
+        return None;
+    }
+
+    if color_env.no_color {
+        Some("--color=never")
+    } else if color_env.clicolor_force || color_env.is_terminal {
+        Some("--color=always")
+    } else {
+        Some("--color=never")
+    }
+}
+
+/// Builds the full list of user arguments forwarded to Godot after `--`.
+///
+/// Injects automatic `--color=...` (unless explicitly provided) and metadata-configured
+/// `--suppress-godot-print` (unless already present) ahead of any user arguments so they
+/// remain before any `--` positional-filter separator.
+pub fn effective_forwarded_args(config: &ResolvedRunConfig, color_env: ColorEnv) -> Vec<String> {
+    let mut args = Vec::with_capacity(config.forwarded_args.len() + 2);
+    if let Some(color_arg) = resolve_color_arg(&config.forwarded_args, color_env) {
+        args.push(color_arg.to_string());
+    }
+    if config.suppress_godot_print && !has_suppress_godot_print_arg(&config.forwarded_args) {
+        args.push("--suppress-godot-print".to_string());
+    }
+    args.extend(config.forwarded_args.iter().cloned());
+    args
+}
 
 /// Builds the `cargo build` command for the resolved configuration.
 pub fn build_cargo_command(config: &ResolvedRunConfig) -> Command {
@@ -56,7 +150,11 @@ pub fn build_godot_import_command(config: &ResolvedRunConfig) -> Command {
 }
 
 /// Builds the Godot test-execution command using either an explicit scene or a temporary script.
-pub fn build_godot_test_command(config: &ResolvedRunConfig, script_path: Option<&Path>) -> Command {
+pub fn build_godot_test_command(
+    config: &ResolvedRunConfig,
+    script_path: Option<&Path>,
+    color_env: ColorEnv,
+) -> Command {
     let mut cmd = Command::new(&config.godot_bin);
     if config.headless {
         cmd.arg("--headless");
@@ -72,9 +170,10 @@ pub fn build_godot_test_command(config: &ResolvedRunConfig, script_path: Option<
         cmd.arg("--script").arg(script);
     }
 
-    if !config.forwarded_args.is_empty() {
+    let forwarded = effective_forwarded_args(config, color_env);
+    if !forwarded.is_empty() {
         cmd.arg("--");
-        cmd.args(&config.forwarded_args);
+        cmd.args(&forwarded);
     }
 
     cmd
@@ -169,6 +268,7 @@ mod tests {
             runner_class: "HecklerRunner".into(),
             import: false,
             verbose_godot: false,
+            suppress_godot_print: false,
             forwarded_args: vec!["player".into(), "--fail-fast".into()],
         }
     }
@@ -214,7 +314,11 @@ mod tests {
     fn godot_test_command_with_temp_script_and_forwarded_args() {
         let cfg = sample_config();
         let script = Path::new("/tmp/gd_heckler_bootstrap.gd");
-        let cmd = build_godot_test_command(&cfg, Some(script));
+        let tty_env = ColorEnv {
+            is_terminal: true,
+            ..Default::default()
+        };
+        let cmd = build_godot_test_command(&cfg, Some(script), tty_env);
 
         assert_eq!(cmd.get_program().to_string_lossy(), "godot4");
         assert_eq!(
@@ -226,6 +330,7 @@ mod tests {
                 "--script",
                 "/tmp/gd_heckler_bootstrap.gd",
                 "--",
+                "--color=always",
                 "player",
                 "--fail-fast",
             ]
@@ -240,10 +345,163 @@ mod tests {
         cfg.scene = Some("res://runner.tscn".into());
         cfg.forwarded_args.clear();
 
-        let cmd = build_godot_test_command(&cfg, None);
+        let non_tty_env = ColorEnv::default();
+        let cmd = build_godot_test_command(&cfg, None, non_tty_env);
         assert_eq!(
             cmd_args(&cmd),
-            vec!["--verbose", "--path", "godot", "res://runner.tscn"]
+            vec![
+                "--verbose",
+                "--path",
+                "godot",
+                "res://runner.tscn",
+                "--",
+                "--color=never",
+            ]
+        );
+    }
+
+    #[test]
+    fn color_env_from_raw_parses_no_color_and_clicolor_force() {
+        assert_eq!(
+            ColorEnv::from_raw(None, None, true),
+            ColorEnv {
+                no_color: false,
+                clicolor_force: false,
+                is_terminal: true,
+            }
+        );
+        assert_eq!(
+            ColorEnv::from_raw(Some(OsStr::new("")), Some(OsStr::new("0")), false),
+            ColorEnv {
+                no_color: false,
+                clicolor_force: false,
+                is_terminal: false,
+            }
+        );
+        assert_eq!(
+            ColorEnv::from_raw(Some(OsStr::new("1")), Some(OsStr::new("")), false),
+            ColorEnv {
+                no_color: true,
+                clicolor_force: false,
+                is_terminal: false,
+            }
+        );
+        assert_eq!(
+            ColorEnv::from_raw(None, Some(OsStr::new("1")), false),
+            ColorEnv {
+                no_color: false,
+                clicolor_force: true,
+                is_terminal: false,
+            }
+        );
+    }
+
+    #[test]
+    fn resolve_color_arg_respects_explicit_flags_and_priority() {
+        let tty = ColorEnv {
+            is_terminal: true,
+            ..Default::default()
+        };
+        let non_tty = ColorEnv::default();
+        let no_color_all = ColorEnv {
+            no_color: true,
+            clicolor_force: true,
+            is_terminal: true,
+        };
+        let force_non_tty = ColorEnv {
+            no_color: false,
+            clicolor_force: true,
+            is_terminal: false,
+        };
+
+        // Explicit `--color=never` or `--color always` prevents injection.
+        assert_eq!(resolve_color_arg(&["--color=never".into()], tty), None);
+        assert_eq!(
+            resolve_color_arg(&["--color".into(), "always".into()], no_color_all),
+            None
+        );
+        assert_eq!(
+            resolve_color_arg(&["player".into(), "--color=auto".into()], non_tty),
+            None
+        );
+
+        // Priority when unset: NO_COLOR > CLICOLOR_FORCE > is_terminal.
+        assert_eq!(resolve_color_arg(&[], no_color_all), Some("--color=never"));
+        assert_eq!(
+            resolve_color_arg(&[], force_non_tty),
+            Some("--color=always")
+        );
+        assert_eq!(resolve_color_arg(&[], tty), Some("--color=always"));
+        assert_eq!(resolve_color_arg(&[], non_tty), Some("--color=never"));
+    }
+
+    #[test]
+    fn forwarded_args_inject_color_and_suppress_before_double_dash() {
+        let mut cfg = sample_config();
+        cfg.suppress_godot_print = true;
+        cfg.forwarded_args = vec![
+            "--".into(),
+            "--color=never".into(),
+            "--suppress-godot-print".into(),
+        ];
+
+        let tty = ColorEnv {
+            is_terminal: true,
+            ..Default::default()
+        };
+        // Flags after `--` are positional filters, so both `--color=always` and
+        // `--suppress-godot-print` must still be injected ahead of `--`.
+        assert_eq!(
+            effective_forwarded_args(&cfg, tty),
+            vec![
+                "--color=always",
+                "--suppress-godot-print",
+                "--",
+                "--color=never",
+                "--suppress-godot-print",
+            ]
+        );
+    }
+
+    #[test]
+    fn forwarded_args_do_not_duplicate_explicit_color_or_suppress() {
+        let mut cfg = sample_config();
+        cfg.suppress_godot_print = true;
+        cfg.forwarded_args = vec![
+            "--color=never".into(),
+            "--suppress-godot-print".into(),
+            "--".into(),
+            "player".into(),
+        ];
+
+        let tty = ColorEnv {
+            is_terminal: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            effective_forwarded_args(&cfg, tty),
+            vec!["--color=never", "--suppress-godot-print", "--", "player"]
+        );
+    }
+
+    #[test]
+    fn godot_test_command_injects_suppress_godot_print_from_metadata() {
+        let mut cfg = sample_config();
+        cfg.suppress_godot_print = true;
+        cfg.forwarded_args = vec!["player".into()];
+
+        let cmd = build_godot_test_command(&cfg, None, ColorEnv::default());
+        assert_eq!(
+            cmd_args(&cmd),
+            vec![
+                "--headless",
+                "--path",
+                "godot",
+                "--",
+                "--color=never",
+                "--suppress-godot-print",
+                "player",
+            ]
         );
     }
 

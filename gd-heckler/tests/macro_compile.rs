@@ -66,6 +66,169 @@ async fn _compile_check_phase2_apis(ctx: &TestContext) {
     let _next = _reexported_type_check.await_next(5).await;
 }
 
+// Compile-time API surface check for v0.2.0 exports and helpers.
+#[allow(dead_code)]
+async fn _compile_check_v020_apis(ctx: &TestContext) -> Result<(), String> {
+    use godot::classes::Node2D;
+    use godot::obj::Gd;
+
+    // ColorMode export
+    let _color: gd_heckler::ColorMode = gd_heckler::config::ColorMode::Auto;
+
+    // ScopedNode + ctx.scoped
+    let raw_node: Gd<Node> = ctx.load_scene::<Node>("res://dummy.tscn");
+    let mut scoped: ScopedNode<Node> = ctx.scoped(raw_node);
+    let _scoped_reexport: &gd_heckler::ScopedNode<Node> = &scoped;
+    scoped.set_name("Scoped");
+    let _name = scoped.get_name();
+    let _dbg = format!("{scoped:?}");
+    let parent: Gd<Node> = scoped.into_inner();
+    let _scoped_direct = ScopedNode::new(parent.clone());
+
+    // instantiate_scene_into / instantiate_scene_into_with
+    let child: Gd<Node2D> = ctx.instantiate_scene_into::<Node2D>(&parent, "res://child.tscn");
+    let _try_child: Result<Gd<Node2D>, String> =
+        ctx.try_instantiate_scene_into(&parent, "res://child.tscn");
+    let _child_with: Gd<Node2D> =
+        ctx.instantiate_scene_into_with::<Node2D>(&parent, "res://child.tscn", |n| {
+            n.set_name("ConfiguredChild");
+        });
+    let _try_child_with: Result<Gd<Node2D>, String> =
+        ctx.try_instantiate_scene_into_with(&parent, "res://child.tscn", |_| {});
+
+    // TypedSignalSpy (0-arg, unwrapped 1-arg, &wrapper, and &TypedSignal)
+    let spy0: TypedSignalSpy<()> = ctx.watch_typed_signal(child.signals().renamed());
+    let _spy0_reexport: &gd_heckler::TypedSignalSpy<()> = &spy0;
+    let _spy0_wrapper_ref: TypedSignalSpy<()> = ctx.watch_typed_signal(&child.signals().renamed());
+    let _spy0_ref: TypedSignalSpy<()> = ctx.watch_typed_signal(&*child.signals().renamed());
+    let spy1: TypedSignalSpy<Gd<Node>> =
+        ctx.watch_typed_signal(child.signals().child_entered_tree());
+    let _count: usize = spy1.count();
+    let _emitted: bool = spy1.is_emitted();
+    let _all: Vec<Gd<Node>> = spy1.emissions();
+    let _last: Option<Gd<Node>> = spy1.last();
+    spy1.clear();
+    spy1.assert_emitted();
+    spy1.assert_emitted_once();
+    spy1.assert_emitted_times(1);
+    spy1.assert_not_emitted();
+    spy1.assert_last(parent.clone());
+    let _next: Result<Gd<Node>, String> = spy1.await_next(5).await;
+    let _spy_dbg = format!("{spy1:?}");
+
+    // SignalPayload trait export check (including multi-arg tuple)
+    fn _assert_payload<P: gd_heckler::SignalPayload>() {}
+    _assert_payload::<()>();
+    _assert_payload::<(i64,)>();
+    _assert_payload::<(i64, f64)>();
+    _assert_payload::<(i64, f64, bool, i32, f32, i16, i8, u8)>();
+
+    // ActionGuard + hold_action + hold_action_until_*
+    let guard: ActionGuard = ctx.hold_action("move_right");
+    let _guard_reexport: &gd_heckler::ActionGuard = &guard;
+    let _guard_dbg = format!("{guard:?}");
+    guard.release();
+    let guard_str: ActionGuard = ctx.hold_action_strength("move_left", 0.5);
+    drop(guard_str);
+    ctx.hold_action_until_physics("jump", 5, || true).await?;
+    ctx.hold_action_until_process("jump", 5, || true).await?;
+
+    // wait_until_physics! and wait_until_process! macros
+    wait_until_physics!(ctx, 10, true)?;
+    wait_until_physics!(ctx, 10, true, "extra={}", 42)?;
+    wait_until_process!(ctx, 10, true)?;
+    wait_until_process!(ctx, 10, true, "extra={}", 99)?;
+
+    Ok(())
+}
+
+#[test]
+fn wait_until_macros_format_diagnostics_and_eval_max_frames_once() {
+    use std::cell::Cell;
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
+
+    struct MockCtx;
+    impl MockCtx {
+        async fn wait_until_physics<F: FnMut() -> bool>(
+            &self,
+            _max_frames: usize,
+            mut pred: F,
+        ) -> Result<(), String> {
+            if pred() {
+                Ok(())
+            } else {
+                Err("timeout".to_string())
+            }
+        }
+
+        async fn wait_until_process<F: FnMut() -> bool>(
+            &self,
+            _max_frames: usize,
+            mut pred: F,
+        ) -> Result<(), String> {
+            if pred() {
+                Ok(())
+            } else {
+                Err("timeout".to_string())
+            }
+        }
+    }
+
+    fn block_on_ready<F: Future>(fut: F) -> F::Output {
+        fn noop(_: *const ()) {}
+        fn clone(p: *const ()) -> RawWaker {
+            RawWaker::new(p, &VTABLE)
+        }
+        static VTABLE: RawWakerVTable = RawWakerVTable::new(clone, noop, noop, noop);
+        let waker = unsafe { Waker::from_raw(RawWaker::new(std::ptr::null(), &VTABLE)) };
+        let mut cx = Context::from_waker(&waker);
+        let mut fut = std::pin::pin!(fut);
+        match Pin::as_mut(&mut fut).poll(&mut cx) {
+            Poll::Ready(out) => out,
+            Poll::Pending => panic!("MockCtx future must complete immediately"),
+        }
+    }
+
+    let ctx = MockCtx;
+    let eval_count = Cell::new(0usize);
+    let next_frames = || {
+        eval_count.set(eval_count.get() + 1);
+        12usize
+    };
+
+    let err_phys =
+        block_on_ready(async { wait_until_physics!(ctx, next_frames(), 1 == 2) }).unwrap_err();
+    assert_eq!(eval_count.get(), 1);
+    assert!(err_phys.contains("condition `1 == 2` not met after 12 physics frame(s) at "));
+    assert!(err_phys.contains("macro_compile.rs:"));
+
+    let val = 7;
+    let err_phys_msg =
+        block_on_ready(async { wait_until_physics!(ctx, next_frames(), val > 10, "val={val}") })
+            .unwrap_err();
+    assert_eq!(eval_count.get(), 2);
+    assert!(
+        err_phys_msg.contains("condition `val > 10` not met after 12 physics frame(s) (val=7) at ")
+    );
+
+    let err_proc =
+        block_on_ready(async { wait_until_process!(ctx, next_frames(), false) }).unwrap_err();
+    assert_eq!(eval_count.get(), 3);
+    assert!(err_proc.contains("condition `false` not met after 12 process frame(s) at "));
+
+    let err_proc_msg = block_on_ready(async {
+        wait_until_process!(ctx, next_frames(), false, "state={}", "idle")
+    })
+    .unwrap_err();
+    assert_eq!(eval_count.get(), 4);
+    assert!(
+        err_proc_msg
+            .contains("condition `false` not met after 12 process frame(s) (state=idle) at ")
+    );
+}
+
 #[test]
 fn registered_gdtests_are_collected_with_expected_metadata() {
     let tests = collect_tests();

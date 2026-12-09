@@ -291,6 +291,8 @@ COMMON RUNNER ARGS (forwarded transparently to gd-heckler):
     --disallow-focus          Fail the run if any test is marked `focus`
     --timeout <SECS>          Default async test timeout in seconds
     -q, --quiet               Suppress per-test passing/ignored output
+    --color <WHEN>            Colorize output: auto, always, never
+    --suppress-godot-print    Suppress godot_print!() / GDScript print() during tests
     --no-quit                 Keep Godot open after tests finish
     --no-orphan-check         Disable orphan node leak checks
 
@@ -302,6 +304,7 @@ CONFIGURATION:
         godot_bin = \"godot\"
         scene = \"res://runner.tscn\"
         runner_class = \"HecklerRunner\"
+        suppress_godot_print = true
 
     Godot binary resolution: --godot-bin > GODOT4_BIN > GODOT_BIN > metadata > \"godot\"
 ";
@@ -412,6 +415,9 @@ mod tests {
             "30",
             "--quiet",
             "-q",
+            "--color",
+            "always",
+            "--suppress-godot-print",
             "--no-quit",
             "--no-orphan-check",
         ])
@@ -436,6 +442,9 @@ mod tests {
                     "30".into(),
                     "--quiet".into(),
                     "-q".into(),
+                    "--color".into(),
+                    "always".into(),
+                    "--suppress-godot-print".into(),
                     "--no-quit".into(),
                     "--no-orphan-check".into(),
                 ],
@@ -508,7 +517,11 @@ mod tests {
         assert_eq!(parse_args(["heckler", "-V"]).unwrap(), Command::Version);
         assert_eq!(parse_args(["--version"]).unwrap(), Command::Version);
         assert!(format_version().starts_with("cargo-heckler "));
-        assert!(format_help(HelpTopic::General).contains("--godot-project"));
+        let general_help = format_help(HelpTopic::General);
+        assert!(general_help.contains("--godot-project"));
+        assert!(general_help.contains("--color <WHEN>"));
+        assert!(general_help.contains("--suppress-godot-print"));
+        assert!(general_help.contains("suppress_godot_print = true"));
         assert!(format_help(HelpTopic::Init).contains("--force"));
     }
 

@@ -14,6 +14,7 @@ pub struct MoverNode {
     step_x: f32,
     #[init(val = 0)]
     pub(crate) emit_ping_at_tick: u32,
+    pub(crate) emit_ping_value: Option<i64>,
 }
 
 #[godot_api]
@@ -32,8 +33,10 @@ impl INode2D for MoverNode {
             .set_position(Vector2::new(pos.x + step_x, pos.y));
 
         if self.emit_ping_at_tick > 0 && self.physics_ticks == self.emit_ping_at_tick {
-            let ticks = i64::from(self.physics_ticks);
-            self.signals().pinged().emit(ticks);
+            let value = self
+                .emit_ping_value
+                .unwrap_or_else(|| i64::from(self.physics_ticks));
+            self.signals().pinged().emit(value);
         }
     }
 
@@ -147,4 +150,44 @@ async fn async_should_panic_after_await(ctx: &TestContext) {
 async fn async_returning_result(ctx: &TestContext) -> Result<(), String> {
     ctx.next_physics_frame().await;
     Ok(())
+}
+
+#[gdtest]
+async fn wait_until_macros_succeed_when_condition_met(ctx: &TestContext) -> Result<(), String> {
+    let mover = MoverNode::new_alloc();
+    ctx.add_child(&mover);
+
+    wait_until_physics!(ctx, 20, mover.get_position().x >= 10.0)?;
+    assert!(mover.get_position().x >= 10.0);
+
+    wait_until_process!(ctx, 10, mover.bind().process_ticks >= 2, "mover processes")?;
+    assert!(mover.bind().process_ticks >= 2);
+    Ok(())
+}
+
+#[gdtest]
+async fn wait_until_macros_include_expression_context_and_location_on_timeout(ctx: &TestContext) {
+    let phys_err = wait_until_physics!(ctx, 2, 1 == 2).unwrap_err();
+    assert!(
+        phys_err.contains("1 == 2"),
+        "expected stringified condition in error, got: {phys_err}"
+    );
+    assert!(
+        phys_err.contains("async_tests.rs:"),
+        "expected file:line in error, got: {phys_err}"
+    );
+
+    let proc_err = wait_until_process!(ctx, 2, 1 == 2, "custom {}", 42).unwrap_err();
+    assert!(
+        proc_err.contains("1 == 2"),
+        "expected stringified condition in error, got: {proc_err}"
+    );
+    assert!(
+        proc_err.contains("custom 42"),
+        "expected formatted context in error, got: {proc_err}"
+    );
+    assert!(
+        proc_err.contains("async_tests.rs:"),
+        "expected file:line in error, got: {proc_err}"
+    );
 }

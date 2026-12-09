@@ -83,8 +83,12 @@ fn run() -> Result<i32, String> {
                 None
             };
 
-            let mut godot_cmd =
-                runner::build_godot_test_command(&cfg, temp_script.as_ref().map(TempScript::path));
+            let color_env = runner::ColorEnv::from_process();
+            let mut godot_cmd = runner::build_godot_test_command(
+                &cfg,
+                temp_script.as_ref().map(TempScript::path),
+                color_env,
+            );
             runner::run_godot_piped(&mut godot_cmd, &cfg.godot_bin)
         }
     }
