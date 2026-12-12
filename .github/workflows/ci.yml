@@ -49,6 +49,7 @@ jobs:
         godot_version:
           - 4.6.3-stable
           - 4.7.2-stable
+          - 4.8-stable
     env:
       GODOT_ARCHIVE: Godot_v${{ matrix.godot_version }}_linux.x86_64.zip
       GODOT_BINARY: Godot_v${{ matrix.godot_version }}_linux.x86_64
